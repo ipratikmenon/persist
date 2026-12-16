@@ -12,8 +12,8 @@
 
 **Phase:** 2 — Billing & Client Portal
 **Week:** 3
-**Active module:** Phase 2 M5 Client Portal — Step 1 (spec) COMPLETE, awaiting approval before Step 2 (schema).
-**Last session completed:** S13 — 2026-12-16 — B07 closed: `clean_metadata()` is real (`storage/metadata.rs` — PDF, DOCX/XLSX/PPTX, JPEG, PNG, TIFF; fail-closed + verified). Raised B08.
+**Active module:** Phase 2 M5 Client Portal — spec APPROVED; Step 2 (schema + RLS) COMPLETE, gate passing. Next: Step 3a (Keel sync engine).
+**Last session completed:** S14 — 2026-12-16 — M5 Step 2: `0009_portal_sync.sql` (desktop) + `server/migrations/0001_mirror.sql` + `0002_rls.sql`; gate `test_rls_blocks_cross_client_read` passes (mutation-checked). S13 (same day) closed B07.
 **Last updated:** 2026-12-16
 
 ---
@@ -22,23 +22,19 @@
 
 > Fill this section at the start of a session. Clear it when done.
 
-**M5 spec written — needs review before implementation starts.**
-`specs/module-05-portal.md` is the contract. Per TASKS.md Step 1: review and
-approve the spec before Step 2. If anything is wrong, fix the spec — not the
-next session.
+**Nothing in progress.** M5 spec approved (2026-12-16); Step 2 done.
 
-Points worth a decision during review:
-  - Statutory deadlines default to client-visible; Procedural/Custom stay private (§6)
-  - No client↔attorney messaging, no online payment, no multi-client users (§16)
-  - Clients never see time entries or work-in-progress (§16)
-  - Sync is off by default until a server URL + client cert are configured (§15.9)
+Next: **M5 Step 3a — Keel sync engine** (spec §17):
+  - `services/sync_engine/projection.rs` — allow-list projections; tests must prove
+    denied fields (`deadlines.notes`, `internal_notes`, `clients.notes`, rates…) never serialise
+  - `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff
+  - `db/queries/sync.rs`, `db/queries/portal_users.rs`; `commands/sync.rs` (15 commands)
+  - Expose `is_client_visible` on `Deadline` + `ipc-types.ts`
+  - Sync engine must call `storage::metadata::clean_document()` and REFUSE `CleanOutcome::Unchanged`
+Gate: `cargo test` green; projection tests prove no denied field escapes.
 
-✅ B07 closed (S13): `clean_metadata()` now really strips metadata. The sync engine must
-call `storage::metadata::clean_document()` and REFUSE `CleanOutcome::Unchanged`
-(legacy .doc/.xls/.ppt, unknown formats) — see spec module-03 "Implementation (S13)".
-
-Then: Step 2 (schema) — `0009_portal_sync.sql` + `server/migrations/` + RLS.
-Gate: `test_rls_blocks_cross_client_read` must pass before any portal endpoint.
+Server tests need PostgreSQL: `PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test`
+(in a fresh container: `pg_ctlcluster 16 main start` + set the postgres password — see S14 log).
 
 ---
 
@@ -212,9 +208,9 @@ Gate: `test_rls_blocks_cross_client_read` must pass before any portal endpoint.
 | Step | Module | Status | Notes |
 |---|---|---|---|
 | 1 | `specs/module-05-portal.md` written | ✅ | S12 — sync contract, mirror schema, RLS, doc pipeline, OTP/JWT |
-| 2 | Desktop migration `0009_portal_sync.sql` | ❌ | deadlines.is_client_visible, portal_users, sync_outbox, client_uploads, sync_state |
-| 2 | PostgreSQL mirror schema (`server/migrations/`) | ❌ | `mirror.*` + `inbound.*` |
-| 2 | RLS policies + portal_reader/portal_writer roles | ❌ | **Gate:** test_rls_blocks_cross_client_read |
+| 2 | Desktop migration `0009_portal_sync.sql` | ✅ | S14 — + backfill, statutory-visible default in `queries/deadlines.rs::create`, 5 migration tests |
+| 2 | PostgreSQL mirror schema (`server/migrations/`) | ✅ | S14 — `0001_mirror.sql`; + refresh tokens, logins, preferences (spec §8.1); `server/SCHEMA.md` |
+| 2 | RLS policies + portal_reader/portal_writer roles | ✅ | S14 — `0002_rls.sql`; + sync_writer, upload_scanner, portal_auth. **Gate passes** (10/10 server tests, mutation-checked) |
 | 3a | `services/sync_engine/projection.rs` — allow-list projections | ❌ | Security-relevant; tests must prove denied fields never serialise |
 | 3a | `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff | ❌ | |
 | 3a | `commands/sync.rs` — 15 commands | ❌ | Replaces the stub |
@@ -385,6 +381,11 @@ bets: M35, M36, M38.
 | Aug 2026 | Statutory deadlines default client-visible; Procedural/Custom private | A client must not be surprised by a deadline they are legally affected by; strategy notes and internal steps stay private. Per-deadline override either way |
 | Aug 2026 | `deadlines.notes` never syncs | It routinely holds strategy ("weak prior art, consider opposing"). Client sees the event and the date |
 | Aug 2026 | Portal DB role has SELECT only on mirror.*, with FORCE ROW LEVEL SECURITY | The portal is structurally incapable of mutating the mirror; RLS applies even to the owner. `SET LOCAL` scopes client context to the transaction so pooled connections cannot leak it |
+| Dec 2026 | M5 spec approved as written (statutory deadlines visible by default; no messaging/online payment/multi-client users; no time entries to clients; sync off by default) | Attorney sign-off, S14 |
+| Dec 2026 | Server migrations run as a non-superuser owner; tests do the same | A superuser bypasses RLS and would hide the very bugs the gate exists to catch; FORCE RLS binds the owner |
+| Dec 2026 | OTP login resolves email via a SECURITY DEFINER function owned by `portal_auth`, not table access | Login happens before client context exists; the function returns three columns for one exact email, so no role ever reads `portal_users` unscoped |
+| Dec 2026 | Separate `sync_writer` and `upload_scanner` roles; uploads always arrive Pending/Pending | The portal can never declare its own upload clean; the sync server can never fabricate client input; Ingested requires Clean at the CHECK level |
+| Dec 2026 | Server RLS tests fail (not skip) without `PERSIST_TEST_PG_URL` | A security gate must never pass by being skipped |
 | Dec 2026 | Metadata stripping fails closed and sniffs magic bytes | A recognised format we cannot clean is an error, never a silent pass-through; caller-supplied MIME types are never trusted |
 | Dec 2026 | DOCX tracked changes are ACCEPTED on export | What the client receives is the document as it currently reads; deletions, rejected moves and reviewer identities never leave the firm |
 | Dec 2026 | Unrecognised formats pass through but report `CleanOutcome::Unchanged` | Keeps in-firm use working for legacy .doc files; the portal sync engine refuses anything not `Stripped` |
@@ -398,8 +399,9 @@ bets: M35, M36, M38.
 # Key commands
 pnpm tauri dev          # Start Tauri desktop app in dev mode
 pnpm tauri build        # Build production binary
-cargo test              # Run Rust tests (from src-tauri/) — currently 79 passed, 1 ignored (manual real-file check)
+cargo test              # Run Rust tests (from src-tauri/) — currently 84 passed, 1 ignored (manual real-file check)
 cargo sqlx migrate run  # Apply pending migrations (from src-tauri/)
+cd server && PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test   # mirror RLS gate — 10 tests
 pnpm build              # Build Deck for production — currently 467 modules, 457kb
 
 # Environment variables needed
@@ -429,6 +431,7 @@ HETZNER_SYNC_URL=       # Sync server URL (Phase 2 M5)
 | Aug 5 2026 | S11: B01 + B02 closed. **B01:** `0007_sessions.sql`, `db/queries/sessions.rs` (9 tests), `services/keychain.rs` (5 tests, keyring + 0600 file fallback), `commands/auth.rs` rewritten (session rows, keychain token, 5-attempt/60s lockout, `refresh_session`), AppState gains keychain + login_attempts, expired sessions cleared at startup, `src/lib/dates.ts` (UTC parsing), `SessionKeepAlive` in App.tsx. **B02:** `0008_ip_assets.sql` (+ `deadlines.ip_asset_id`), `db/queries/ip_assets.rs` (8 tests), `commands/ip_assets.rs` (5 commands, 4 validation tests), deadline layer carries `ipAssetId`, `IpAssetStatusBadge.tsx` + `IpAssetDrawer.tsx`, asset panel with per-asset deadline filtering. Plus `db/mod.rs` migration tests (4) and SCHEMA.md | 0007/0008 migrations, queries/{sessions,ip_assets}.rs, services/keychain.rs, commands/{auth,ip_assets,deadlines}.rs, db/mod.rs, lib.rs, SCHEMA.md, App.tsx, lib/{dates,tauri,ipc-types}.ts, components/dockets/{IpAssetStatusBadge,IpAssetDrawer}.tsx, pages/Dockets/IPAssetRecord.tsx | cargo test: 67/67, pnpm build: PASS (472 modules, 497kb) |
 | Jul 19 2026 | S10: Track C candidate bets (planning only) — researched heypocket.com (Pocket AI notes: auto mind maps, Central Theme→Branches→Nodes, tap-to-transcript). Folded transcript/document mind maps into M25/M28; added roadmap §8 + TASKS.md Track C with M34 Matter Mind Map + M35 Limitation Engine⭐ + M36 Order Watcher⭐ + M37 Court-Rules Compiler + M38 Firm Brain⭐ + M39 Bench Analytics + M40 Client-Held Privilege Keys + M41 Vernacular Voice Intake (none sequenced) | specs/expansion-roadmap.md, TASKS.md, PROGRESS.md, SESSION-LOG/2026-07-19-S10-track-c-candidate-bets.md | No code changed — tests unaffected (33/33 as of S08) |
 | Dec 16 2026 | S13: B07 closed — real `clean_metadata()` in new `storage/metadata.rs` (PDF via lopdf, OOXML via zip, JPEG/PNG/TIFF by hand); fail-closed + verification; checked against real LibreOffice DOCX/PDF output. Raised B08 | src-tauri/src/storage/{metadata.rs,vault.rs,mod.rs}, Cargo.toml, specs/module-03-documents.md | cargo test: 79 passed, 1 ignored |
+| Dec 16 2026 | S14: M5 spec approved. Step 2 — desktop `0009_portal_sync.sql` (+ backfill + statutory-visible default), server crate scaffold, `0001_mirror.sql`, `0002_rls.sql` (5 roles, forced RLS everywhere, login lookup fn). RLS gate passes; mutation-checked | src-tauri/src/db/{migrations/0009_portal_sync.sql,mod.rs,queries/deadlines.rs,SCHEMA.md}, server/{Cargo.toml,src/lib.rs,migrations/*,tests/rls.rs,SCHEMA.md}, specs/module-05-portal.md, .gitignore | Keel: 84 passed, 1 ignored; server: 10/10 |
 
 ---
 

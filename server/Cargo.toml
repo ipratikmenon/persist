@@ -1,0 +1,17 @@
+[package]
+name = "persist-sync-server"
+version = "0.1.0"
+description = "Persist sync server — relays desktop projections to the PostgreSQL mirror (Axum, Phase 2 M5)"
+edition = "2021"
+publish = false
+
+[lib]
+name = "persist_sync_server"
+path = "src/lib.rs"
+
+[dependencies]
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "macros", "migrate", "chrono"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+uuid = { version = "1", features = ["v4"] }

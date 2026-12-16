@@ -12,6 +12,7 @@ build/
 
 # Rust / Tauri
 src-tauri/target/
+server/target/
 src-tauri/gen/schemas/
 
 # Python

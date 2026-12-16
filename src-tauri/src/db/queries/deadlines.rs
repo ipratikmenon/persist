@@ -156,6 +156,11 @@ pub async fn list_all_pending(pool: &SqlitePool) -> anyhow::Result<Vec<DeadlineS
     Ok(rows.into_iter().map(DeadlineSummary::from).collect())
 }
 
+/// Default portal visibility for a new deadline of this event type.
+pub fn client_visible_by_default(event_type: &str) -> bool {
+    event_type == "Statutory"
+}
+
 pub async fn create(
     pool: &SqlitePool,
     id: &str,
@@ -163,10 +168,14 @@ pub async fn create(
 ) -> anyhow::Result<Deadline> {
     let urgency = urgency_for(&input.due_date, "Pending");
     let event_type = input.event_type.as_deref().unwrap_or("Custom");
+    // Spec module-05 §6: statutory deadlines are client-visible by default —
+    // a client must not be surprised by a deadline they are legally affected by.
+    // Procedural/Custom stay private. Attorneys can override either way.
+    let is_client_visible = client_visible_by_default(event_type);
 
     sqlx::query(
-        "INSERT INTO deadlines (id, matter_id, ip_asset_id, docketing_event, event_type, due_date, urgency, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO deadlines (id, matter_id, ip_asset_id, docketing_event, event_type, due_date, urgency, notes, is_client_visible)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(id)
     .bind(&input.matter_id)
@@ -176,6 +185,7 @@ pub async fn create(
     .bind(&input.due_date)
     .bind(urgency)
     .bind(&input.notes)
+    .bind(is_client_visible)
     .execute(pool)
     .await?;
 
@@ -324,6 +334,7 @@ mod tests {
                 status TEXT NOT NULL DEFAULT 'Pending',
                 urgency TEXT NOT NULL DEFAULT 'Normal',
                 notes TEXT, completed_at DATETIME, completed_by TEXT,
+                is_client_visible INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME NOT NULL DEFAULT (datetime('now')),
                 updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
             )"

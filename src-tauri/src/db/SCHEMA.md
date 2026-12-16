@@ -17,6 +17,7 @@ Update this file after every migration. Never let it drift from the actual schem
 | `0006_billing.sql` | Time tracking & billing — firm_settings, time_entries, invoices, invoice_line_items, payments | Phase 2 M4 |
 | `0007_sessions.sql` | Persistent sessions — 8-hour expiry, survives restart (B01) | Phase 1 Auth |
 | `0008_ip_assets.sql` | IP asset records + `deadlines.ip_asset_id` linkage (B02) | Phase 1 M2 ext |
+| `0009_portal_sync.sql` | Client portal sync — `deadlines.is_client_visible` (+ backfill), portal_users, sync_outbox, client_uploads, sync_state | Phase 2 M5 |
 
 ---
 
@@ -125,9 +126,10 @@ Every docketing event / statutory deadline for a matter.
 | `due_date` | DATE NOT NULL | |
 | `status` | TEXT NOT NULL DEFAULT 'Pending' | `Pending \| Complete \| Waived` |
 | `urgency` | TEXT NOT NULL DEFAULT 'Normal' | `Overdue \| Critical \| Warning \| Normal` — recalculated every 15 min by deadline_watcher |
-| `notes` | TEXT | |
+| `notes` | TEXT | **Never syncs** to the portal — routinely holds strategy |
 | `completed_at` | DATETIME | Set when status → Complete |
 | `completed_by` | TEXT | Soft FK → users(id) — enforced after auth migration |
+| `is_client_visible` | INTEGER NOT NULL DEFAULT 0 | 1 = appears in client portal (added in 0009). Keel sets 1 at creation for `Statutory`; backfilled the same way; attorney can override |
 | `created_at` | DATETIME NOT NULL DEFAULT (datetime('now')) | |
 | `updated_at` | DATETIME NOT NULL DEFAULT (datetime('now')) | |
 
@@ -382,6 +384,77 @@ the data it protects.
 A session is valid only while `expires_at > datetime('now')` **and** its user is
 still `is_active = 1`. Expired rows are cleared at startup. Logging in deletes
 the user's prior sessions, so one device holds one live token.
+
+### `portal_users`
+
+Client portal identities (0009). Owned by the desktop, projected to `mirror.portal_users`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `client_id` | TEXT NOT NULL | FK → `clients(id)` ON DELETE CASCADE |
+| `full_name` | TEXT NOT NULL | |
+| `email` | TEXT NOT NULL | OTP destination. CHECK: lower-case, contains `@` — Keel normalises before insert |
+| `phone` | TEXT | Optional SMS OTP destination |
+| `status` | TEXT NOT NULL DEFAULT 'Invited' | `Invited \| Active \| Suspended \| Revoked` |
+| `invited_by` | TEXT NOT NULL | FK → `users(id)` |
+| `invited_at` | DATETIME NOT NULL DEFAULT now | |
+| `last_login_at` | DATETIME | From `inbound.portal_logins` on pull |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+**Indexes:** `idx_portal_users_email` (UNIQUE — one email, one identity, firm-wide), `idx_portal_users_client`
+
+### `sync_outbox`
+
+One row per pending change to a syncable entity (0009). Drained in `created_at`
+order, deleted on server ack, never silently dropped. Deletes are tombstones.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `entity_type` | TEXT NOT NULL | `Client \| Matter \| Deadline \| IpAsset \| Document \| Invoice \| Payment \| PortalUser \| Notification` — there is deliberately no value for time entries, notes or users |
+| `entity_id` | TEXT NOT NULL | Desktop row id |
+| `op` | TEXT NOT NULL | `Upsert \| Delete` |
+| `attempts` | INTEGER NOT NULL DEFAULT 0 | Retry counter (exponential backoff) |
+| `last_error` | TEXT | |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+**Indexes:** `idx_sync_outbox_created`, `idx_sync_outbox_entity`
+
+### `client_uploads`
+
+Local audit copy of the inbound upload queue (0009). Created when the desktop pulls an upload.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | Same id as `inbound.client_uploads` |
+| `client_id` | TEXT NOT NULL | FK → `clients(id)` |
+| `portal_user_id` | TEXT | FK → `portal_users(id)` ON DELETE SET NULL |
+| `matter_id` | TEXT | FK → `matters(id)`, if the client attributed it |
+| `document_id` | TEXT | FK → `documents(id)` once ingested into the vault |
+| `filename` | TEXT NOT NULL | Client-supplied — untrusted |
+| `sha256` | TEXT NOT NULL | Verified against the downloaded bytes before ingest |
+| `status` | TEXT NOT NULL DEFAULT 'Pending' | `Pending \| Ingested \| Rejected`. CHECK: Ingested ⇒ `document_id`; Rejected ⇒ `rejection_reason` |
+| `rejection_reason` | TEXT | |
+| `uploaded_at` | DATETIME NOT NULL | Portal-side timestamp |
+| `ingested_at` | DATETIME | |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+**Indexes:** `idx_client_uploads_status`, `idx_client_uploads_client`
+
+### `sync_state`
+
+Single-row sync bookkeeping (0009). `id` is CHECK-constrained to 1; the row is inserted by the migration.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | INTEGER PK DEFAULT 1 | Always 1 |
+| `is_enabled` | INTEGER NOT NULL DEFAULT 0 | **Off by default.** CHECK: cannot be 1 without `server_url` |
+| `server_url` | TEXT | |
+| `last_pushed_at` / `last_pulled_at` | DATETIME | |
+| `pull_cursor` | TEXT | Opaque cursor returned by `GET /sync/pull` |
+| `last_error` | TEXT | |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
 
 ---
 

@@ -1,7 +1,7 @@
 # Persist — Module 05: Client Portal & Sync
 **Phase:** 2
-**Status:** Spec — awaiting approval before Step 2 (schema)
-**Last updated:** 2026-08-05
+**Status:** Approved 2026-12-16 (attorney sign-off, S14). Step 2 (schema) complete — see §8.1
+**Last updated:** 2026-12-16
 
 ---
 
@@ -442,6 +442,41 @@ disabling the API filter must still yield zero cross-client rows.
 `app.current_client_id` to the first, query every mirror table unfiltered,
 assert zero rows belonging to the second. This test is the module's acceptance
 gate; it must exist before any portal endpoint is written.
+
+---
+
+### 8.1 Step 2 amendments (S14 — implemented in `server/migrations/`, `0009_portal_sync.sql`)
+
+Building the schema exposed gaps; each was closed in the direction of *less* access:
+
+- **Login before context.** OTP login must resolve an email to a portal user
+  before any client context exists, which RLS forbids. Added
+  `mirror.portal_login_lookup(email)` — `SECURITY DEFINER`, owned by a dedicated
+  `portal_auth` role, returns only `(portal_user_id, client_id, status)` for one
+  exact match. No role gets direct unscoped SELECT on `mirror.portal_users`.
+- **More roles than §8 named.** `sync_writer` (Axum; sole writer of `mirror.*`,
+  cannot insert into `inbound.*`) and `upload_scanner` (may only set
+  `scan_status` on a pending upload). Uploads are always inserted as
+  `Pending/Pending`; `CHECK (status <> 'Ingested' OR scan_status = 'Clean')`.
+- **Second context key.** `app.current_portal_user_id` (JWT `sub`). Portal users
+  see only their own `portal_users` row; inbound inserts must be *as* that user.
+- **Write-side RLS.** Disputes only against an RLS-visible (own) invoice; uploads
+  only against an own matter or none; `read_at` is the single mirror column the
+  portal may write.
+- **Tables §7 lacked:** `inbound.portal_refresh_tokens` (§10 rotation; hashes
+  only), `inbound.portal_logins` (feeds desktop `last_login_at`),
+  `inbound.portal_preferences` (§13 `PATCH /profile`). OTP and refresh-token
+  tables are deliberately not client-scoped (pre-auth) and readable by
+  `portal_writer` only.
+- **Mirror refuses drafts:** `invoices_public.status <> 'Draft'` CHECK — §15.7
+  enforced in the database as well as the projection.
+- **Desktop (§6):** `sync_outbox.entity_type` gains `Client` (for
+  `mirror.clients`); `client_uploads` gains `portal_user_id`, `sha256`,
+  `created_at/updated_at`; `sync_state` gains `pull_cursor` and a CHECK that
+  sync cannot be enabled without a `server_url`; `portal_users.email` must be
+  lower-case.
+
+Full reference: `server/SCHEMA.md`.
 
 ---
 
