@@ -107,10 +107,18 @@ pub fn delete_from_vault(vault_dir: &Path, vault_path: &str) -> anyhow::Result<(
 /// Strip metadata from document bytes before any export.
 /// MUST be called on every document returned to clients.
 ///
-/// Phase 1: pass-through (no runtime PDF lib dependency).
-/// Phase 2: integrate lopdf / exiftool for deep stripping.
-pub fn clean_metadata(bytes: &[u8], _doc_type: &str) -> anyhow::Result<Vec<u8>> {
-    Ok(bytes.to_vec())
+/// The format is sniffed from the bytes; `doc_type` (MIME type or extension)
+/// is used only for logging and is never trusted. A recognised format that
+/// cannot be cleaned is an error. An unrecognised format (legacy .doc, plain
+/// text) is returned unchanged — callers that must GUARANTEE stripping (the
+/// portal sync engine) use `storage::metadata::clean_document` and refuse
+/// `CleanOutcome::Unchanged`. See `storage/metadata.rs` for what is removed.
+pub fn clean_metadata(bytes: &[u8], doc_type: &str) -> anyhow::Result<Vec<u8>> {
+    let cleaned = super::metadata::clean_document(bytes)?;
+    if let super::metadata::CleanOutcome::Unchanged { reason } = &cleaned.outcome {
+        log::warn!("clean_metadata: {doc_type} passed through unchanged — {reason}");
+    }
+    Ok(cleaned.bytes)
 }
 
 // ---------------------------------------------------------------------------

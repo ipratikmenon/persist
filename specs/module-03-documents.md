@@ -112,6 +112,27 @@ pub fn clean_metadata(
 - Images (JPG/PNG/TIFF): strip EXIF, GPS, camera info
 - Other: pass through unchanged (no stripping attempted)
 
+**Implementation (S13, B07 closed) — `src-tauri/src/storage/metadata.rs`:**
+- Format decided by **magic bytes**, never by extension/MIME (a DOCX labelled `.pdf` is cleaned as DOCX).
+- Recognised format that cannot be cleaned → **error** (fail closed). Every format is re-parsed and
+  verified after cleaning; a surviving `w:author`, DocInfo, XMP, annotation author or TIFF identity tag is an error.
+- DOCX tracked changes are **accepted** (insertions kept, deletions and move-sources removed,
+  formatting-change history removed). Also removed: comments + people, rsids, docVars,
+  attached-template path, track-changes switch, core/app/custom properties, thumbnail.
+- XLSX: cell notes (incl. their VML + `<legacyDrawing>`), threaded comments, persons,
+  revision log, `x15ac:absPath`, file-sharing user name. PPTX: comments + comment authors.
+- PDF: DocInfo, all XMP, PieceInfo, page thumbnails, sticky-note/popup annotations, author/date on
+  remaining annotations, comment text on markup annotations. File rewritten → earlier incremental
+  revisions dropped. Encrypted PDFs refused.
+- JPEG keeps JFIF/ICC/Adobe only; PNG keeps rendering chunks only; TIFF identity tags + EXIF/GPS/XMP/IPTC
+  removed in place (bytes zeroed). BigTIFF refused.
+- Legacy OLE2 (.doc/.xls/.ppt) and unknown formats → returned unchanged with
+  `CleanOutcome::Unchanged`. `clean_document()` exposes the outcome so the portal sync engine can
+  **refuse** to share anything that was not actually stripped.
+- **Known limits (need an attorney decision, not silently changed):** PDF hidden optional-content
+  layers and embedded file attachments; PPTX speaker notes; markup an author printed visibly onto
+  PDF pages (that is page content). JPEG orientation is lost with EXIF (rotated photos may display rotated).
+
 **When `clean_metadata` is called:**
 - ALWAYS before any external share (share link, email attachment, client portal upload)
 - ALWAYS before any document export out of Persist

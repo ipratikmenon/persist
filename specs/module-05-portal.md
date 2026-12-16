@@ -466,8 +466,10 @@ attorney sets is_shared_with_client = 1
 
 **Step 2 is not optional.** Root CLAUDE.md: *"Metadata stripped before EVERY
 document export — call `clean_metadata()`."* Sharing to the portal is an export.
-`clean_metadata()` is currently a pass-through stub (S05) and **must be made
-real before the first document is shared** — a Word file carrying author names,
+`clean_metadata()` was a pass-through stub (S05) and had to be made real before
+the first document is shared — **done in S13 (B07 resolved)**. The sync engine
+calls `storage::metadata::clean_document()` and must refuse any document whose
+outcome is `CleanOutcome::Unchanged` (legacy Office, unknown formats) — a Word file carrying author names,
 tracked changes, or comments is a privilege incident. This is a blocking
 dependency, recorded in §14.
 

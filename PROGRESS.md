@@ -13,8 +13,8 @@
 **Phase:** 2 — Billing & Client Portal
 **Week:** 3
 **Active module:** Phase 2 M5 Client Portal — Step 1 (spec) COMPLETE, awaiting approval before Step 2 (schema).
-**Last session completed:** S12 — 2026-08-05 — `specs/module-05-portal.md` written (sync contract, mirror schema, RLS, document pipeline, OTP/JWT, 5 implementation sub-steps). Raised B07.
-**Last updated:** 2026-08-05
+**Last session completed:** S13 — 2026-12-16 — B07 closed: `clean_metadata()` is real (`storage/metadata.rs` — PDF, DOCX/XLSX/PPTX, JPEG, PNG, TIFF; fail-closed + verified). Raised B08.
+**Last updated:** 2026-12-16
 
 ---
 
@@ -33,9 +33,9 @@ Points worth a decision during review:
   - Clients never see time entries or work-in-progress (§16)
   - Sync is off by default until a server URL + client cert are configured (§15.9)
 
-⚠️ B07 raised: `clean_metadata()` is still a pass-through stub. It blocks Step 3a —
-sharing a document to the portal is an export, and shipping without real metadata
-stripping risks disclosing author names and tracked changes to a client.
+✅ B07 closed (S13): `clean_metadata()` now really strips metadata. The sync engine must
+call `storage::metadata::clean_document()` and REFUSE `CleanOutcome::Unchanged`
+(legacy .doc/.xls/.ppt, unknown formats) — see spec module-03 "Implementation (S13)".
 
 Then: Step 2 (schema) — `0009_portal_sync.sql` + `server/migrations/` + RLS.
 Gate: `test_rls_blocks_cross_client_read` must pass before any portal endpoint.
@@ -144,7 +144,7 @@ Gate: `test_rls_blocks_cross_client_read` must pass before any portal endpoint.
 | 3 | `storage/vault.rs` — AES-256-GCM encrypt/decrypt (4 tests) | ✅ | S05 |
 | 3 | `db/queries/documents.rs` — list, get, create, delete (4 tests) | ✅ | S05 |
 | 3 | `commands/documents.rs` — upload, get, delete, list (4 commands) | ✅ | S05 |
-| 3 | `clean_metadata()` function (pass-through, Phase 2 full strip) | ✅ | S05 |
+| 3 | `clean_metadata()` function (pass-through, Phase 2 full strip) | ✅ | S05 stub → S13 real (`storage/metadata.rs`, 12 tests) |
 | 3 | `AppState` extended with `vault_dir` | ✅ | S05 |
 | 3 | Document versioning (re-upload bumps version) | ❌ | From spec |
 | 3 | `cargo test` passes | ✅ | S05 — 22/22 |
@@ -218,7 +218,7 @@ Gate: `test_rls_blocks_cross_client_read` must pass before any portal endpoint.
 | 3a | `services/sync_engine/projection.rs` — allow-list projections | ❌ | Security-relevant; tests must prove denied fields never serialise |
 | 3a | `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff | ❌ | |
 | 3a | `commands/sync.rs` — 15 commands | ❌ | Replaces the stub |
-| 3a | `clean_metadata()` made real | ❌ | **B07 — blocks Step 3a** |
+| 3a | `clean_metadata()` made real | ✅ | S13 — B07 closed. Sync engine must refuse `CleanOutcome::Unchanged` |
 | 3b | Sync server Axum routes (`server/`) | ❌ | mTLS, object storage, WS |
 | 3c | Portal backend: FastAPI, OTP auth, JWT (`portal/backend/`) | ❌ | |
 | 4 | Portal frontend: 4 tabs (Matters/Documents/Invoices/Profile) | ❌ | |
@@ -346,7 +346,8 @@ bets: M35, M36, M38.
 | B04 | SCHEMA.md missing billing tables | Low | Resolved | Billing tables were already documented in SCHEMA.md from S07 |
 | B05 | Keel cannot build on Linux without GTK/WebKit system libs | Low | Resolved | S11 — `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev` after `apt-get update`. Needed in any CI image |
 | B06 | Deck parses Keel DATETIME strings as local time, not UTC | Medium | Partial | S11 — `src/lib/dates.ts` (`parseKeelDateTime`) added and used for session expiry. Pre-existing `new Date(...)` call sites elsewhere still unconverted |
-| B07 | `clean_metadata()` is a pass-through stub — sharing a document to the portal is an export | High | Open | S12 — raised by M5 spec §9.1. Blocks Step 3a. Risks disclosing author names, tracked changes, comments to a client |
+| B07 | `clean_metadata()` is a pass-through stub — sharing a document to the portal is an export | High | Resolved | S13 — `storage/metadata.rs`: magic-byte sniffing, fail-closed, post-clean verification. Limits (PDF hidden layers/attachments, PPTX speaker notes) documented in spec module-03 |
+| B08 | `get_document` cleans on every read, so the in-app view also shows tracked changes accepted, and an encrypted PDF cannot be opened in-app at all | Medium | Open | S13 — internal viewing should read the raw vault copy; spec's `export_document(clean)` should be the only external path. Fix with DocumentViewer (M3) |
 
 ---
 
@@ -384,6 +385,9 @@ bets: M35, M36, M38.
 | Aug 2026 | Statutory deadlines default client-visible; Procedural/Custom private | A client must not be surprised by a deadline they are legally affected by; strategy notes and internal steps stay private. Per-deadline override either way |
 | Aug 2026 | `deadlines.notes` never syncs | It routinely holds strategy ("weak prior art, consider opposing"). Client sees the event and the date |
 | Aug 2026 | Portal DB role has SELECT only on mirror.*, with FORCE ROW LEVEL SECURITY | The portal is structurally incapable of mutating the mirror; RLS applies even to the owner. `SET LOCAL` scopes client context to the transaction so pooled connections cannot leak it |
+| Dec 2026 | Metadata stripping fails closed and sniffs magic bytes | A recognised format we cannot clean is an error, never a silent pass-through; caller-supplied MIME types are never trusted |
+| Dec 2026 | DOCX tracked changes are ACCEPTED on export | What the client receives is the document as it currently reads; deletions, rejected moves and reviewer identities never leave the firm |
+| Dec 2026 | Unrecognised formats pass through but report `CleanOutcome::Unchanged` | Keeps in-firm use working for legacy .doc files; the portal sync engine refuses anything not `Stripped` |
 | Aug 2026 | Mirror money is NUMERIC(14,2), rounded on projection | Desktop stores REAL; an invoice total shown to a client must never drift by floating-point noise |
 
 ---
@@ -394,7 +398,7 @@ bets: M35, M36, M38.
 # Key commands
 pnpm tauri dev          # Start Tauri desktop app in dev mode
 pnpm tauri build        # Build production binary
-cargo test              # Run Rust tests (from src-tauri/) — currently 30/30
+cargo test              # Run Rust tests (from src-tauri/) — currently 79 passed, 1 ignored (manual real-file check)
 cargo sqlx migrate run  # Apply pending migrations (from src-tauri/)
 pnpm build              # Build Deck for production — currently 467 modules, 457kb
 
@@ -424,6 +428,7 @@ HETZNER_SYNC_URL=       # Sync server URL (Phase 2 M5)
 | Aug 5 2026 | S12: Phase 2 M5 Step 1 — `specs/module-05-portal.md` (spec only, no code). Defines the three surfaces, allow-list sync projection + outbox/inbound queue, desktop migration 0009 additions, full PostgreSQL `mirror.*`/`inbound.*` schema, RLS policies + role separation, outbound/inbound document pipelines, OTP+JWT auth, 15 Keel commands, 8 server routes, 14 portal API routes, 4 frontend tabs, 14 constraints, 8 resolved open questions, 5 implementation sub-steps with gates. Raised B07 (clean_metadata stub blocks doc sharing) | specs/module-05-portal.md (new), PROGRESS.md, SESSION-LOG/2026-08-05-S12-portal-spec.md | No code changed — spec session (67/67 and build unchanged from S11) |
 | Aug 5 2026 | S11: B01 + B02 closed. **B01:** `0007_sessions.sql`, `db/queries/sessions.rs` (9 tests), `services/keychain.rs` (5 tests, keyring + 0600 file fallback), `commands/auth.rs` rewritten (session rows, keychain token, 5-attempt/60s lockout, `refresh_session`), AppState gains keychain + login_attempts, expired sessions cleared at startup, `src/lib/dates.ts` (UTC parsing), `SessionKeepAlive` in App.tsx. **B02:** `0008_ip_assets.sql` (+ `deadlines.ip_asset_id`), `db/queries/ip_assets.rs` (8 tests), `commands/ip_assets.rs` (5 commands, 4 validation tests), deadline layer carries `ipAssetId`, `IpAssetStatusBadge.tsx` + `IpAssetDrawer.tsx`, asset panel with per-asset deadline filtering. Plus `db/mod.rs` migration tests (4) and SCHEMA.md | 0007/0008 migrations, queries/{sessions,ip_assets}.rs, services/keychain.rs, commands/{auth,ip_assets,deadlines}.rs, db/mod.rs, lib.rs, SCHEMA.md, App.tsx, lib/{dates,tauri,ipc-types}.ts, components/dockets/{IpAssetStatusBadge,IpAssetDrawer}.tsx, pages/Dockets/IPAssetRecord.tsx | cargo test: 67/67, pnpm build: PASS (472 modules, 497kb) |
 | Jul 19 2026 | S10: Track C candidate bets (planning only) — researched heypocket.com (Pocket AI notes: auto mind maps, Central Theme→Branches→Nodes, tap-to-transcript). Folded transcript/document mind maps into M25/M28; added roadmap §8 + TASKS.md Track C with M34 Matter Mind Map + M35 Limitation Engine⭐ + M36 Order Watcher⭐ + M37 Court-Rules Compiler + M38 Firm Brain⭐ + M39 Bench Analytics + M40 Client-Held Privilege Keys + M41 Vernacular Voice Intake (none sequenced) | specs/expansion-roadmap.md, TASKS.md, PROGRESS.md, SESSION-LOG/2026-07-19-S10-track-c-candidate-bets.md | No code changed — tests unaffected (33/33 as of S08) |
+| Dec 16 2026 | S13: B07 closed — real `clean_metadata()` in new `storage/metadata.rs` (PDF via lopdf, OOXML via zip, JPEG/PNG/TIFF by hand); fail-closed + verification; checked against real LibreOffice DOCX/PDF output. Raised B08 | src-tauri/src/storage/{metadata.rs,vault.rs,mod.rs}, Cargo.toml, specs/module-03-documents.md | cargo test: 79 passed, 1 ignored |
 
 ---
 
