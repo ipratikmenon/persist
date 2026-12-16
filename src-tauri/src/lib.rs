@@ -42,6 +42,9 @@ pub struct AppState {
     /// login_attempts: per-email failure counters for rate limiting.
     /// In memory by design — resets on restart (specs/auth-rbac.md §Security Rules).
     pub login_attempts: Arc<Mutex<HashMap<String, commands::auth::AttemptState>>>,
+    /// sync: client portal sync runtime (is_syncing flag + run lock), shared
+    /// between the background loop and the sync commands
+    pub sync: Arc<services::sync_engine::SyncRuntime>,
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +134,15 @@ pub fn run() {
                 }
             });
 
+            let keychain = Arc::new(Keychain::new(&app_data_dir));
+            let sync_runtime = Arc::new(services::sync_engine::SyncRuntime::new());
+
+            // Start the client portal sync loop. Idle while sync is disabled
+            // (the default) — see specs/module-05-portal.md.
+            tauri::async_runtime::spawn(services::sync_engine::start(
+                pool.clone(), vault_dir.clone(), vault_key.clone(), keychain.clone(), sync_runtime.clone(),
+            ));
+
             app.manage(AppState {
                 db:        Arc::new(Mutex::new(pool.clone())),
                 vault_key,
@@ -138,8 +150,9 @@ pub fn run() {
                 // Populated lazily by get_session(), which validates the keychain
                 // token against the DB on the first call after launch.
                 session:   Arc::new(Mutex::new(None)),
-                keychain:  Arc::new(Keychain::new(&app_data_dir)),
+                keychain,
                 login_attempts: Arc::new(Mutex::new(HashMap::new())),
+                sync:      sync_runtime,
             });
 
             // Start the deadline watcher background service.
@@ -213,6 +226,20 @@ pub fn run() {
             // --- sync ---
             commands::sync::sync_status,
             commands::sync::trigger_sync,
+            commands::sync::configure_sync,
+            commands::sync::set_sync_enabled,
+            commands::sync::invite_portal_user,
+            commands::sync::list_portal_users,
+            commands::sync::revoke_portal_user,
+            commands::sync::share_document,
+            commands::sync::unshare_document,
+            commands::sync::set_deadline_client_visible,
+            commands::sync::request_document,
+            commands::sync::list_pending_uploads,
+            commands::sync::ingest_client_upload,
+            commands::sync::reject_client_upload,
+            commands::sync::list_invoice_disputes,
+            commands::sync::resolve_invoice_dispute,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Persist");

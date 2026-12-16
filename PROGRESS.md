@@ -12,8 +12,8 @@
 
 **Phase:** 2 — Billing & Client Portal
 **Week:** 3
-**Active module:** Phase 2 M5 Client Portal — spec APPROVED; Step 2 (schema + RLS) COMPLETE, gate passing. Next: Step 3a (Keel sync engine).
-**Last session completed:** S14 — 2026-12-16 — M5 Step 2: `0009_portal_sync.sql` (desktop) + `server/migrations/0001_mirror.sql` + `0002_rls.sql`; gate `test_rls_blocks_cross_client_read` passes (mutation-checked). S13 (same day) closed B07.
+**Active module:** Phase 2 M5 Client Portal — Steps 2 (schema + RLS) and 3a (Keel sync engine) COMPLETE, gates passing. Next: Step 3b (sync server).
+**Last session completed:** S15 — 2026-12-16 — M5 Step 3a: `services/sync_engine/` (wire contract, allow-list projection, mTLS transport, outbox push/pull/ingest), `0010_sync_outbox_triggers.sql`, `queries/{sync,portal_users}.rs`, 16 commands in `commands/sync.rs`, Deck types + wrappers. Gate passes (mutation-checked). S13/S14 same day.
 **Last updated:** 2026-12-16
 
 ---
@@ -22,16 +22,19 @@
 
 > Fill this section at the start of a session. Clear it when done.
 
-**Nothing in progress.** M5 spec approved (2026-12-16); Step 2 done.
+**Nothing in progress.** M5 Step 3a done (S15).
 
-Next: **M5 Step 3a — Keel sync engine** (spec §17):
-  - `services/sync_engine/projection.rs` — allow-list projections; tests must prove
-    denied fields (`deadlines.notes`, `internal_notes`, `clients.notes`, rates…) never serialise
-  - `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff
-  - `db/queries/sync.rs`, `db/queries/portal_users.rs`; `commands/sync.rs` (15 commands)
-  - Expose `is_client_visible` on `Deadline` + `ipc-types.ts`
-  - Sync engine must call `storage::metadata::clean_document()` and REFUSE `CleanOutcome::Unchanged`
-Gate: `cargo test` green; projection tests prove no denied field escapes.
+Next: **M5 Step 3b — Sync server** (`server/`, Axum; spec §12, §12.1):
+  - Implement the server side of `src-tauri/src/services/sync_engine/wire.rs` — copy the
+    shapes or move them into a shared crate; do NOT change them on one side only
+  - Routes: `POST /sync/push` (atomic, idempotent; Document tombstone deletes its object;
+    Notification upserts insert-only), `POST /sync/documents` (verify X-Persist-Sha256),
+    `GET /sync/pull` (no cursor), `POST /sync/ack`, `GET /sync/uploads/{id}/object`, `GET /health`
+  - mTLS (client cert required), connect as `sync_writer`; object storage client; WS later
+  - Gate: desktop `HttpTransport` pushes and pulls against a local server
+    (an integration test that drives `Engine` with the real transport is the natural gate)
+Desktop UI for M5 (settings panel, share toggles, upload inbox, disputes) is not built yet —
+the commands and `keel.portal.*` wrappers exist; schedule it with Step 4 or as its own step.
 
 Server tests need PostgreSQL: `PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test`
 (in a fresh container: `pg_ctlcluster 16 main start` + set the postgres password — see S14 log).
@@ -211,11 +214,13 @@ Server tests need PostgreSQL: `PERSIST_TEST_PG_URL=postgres://postgres:postgres@
 | 2 | Desktop migration `0009_portal_sync.sql` | ✅ | S14 — + backfill, statutory-visible default in `queries/deadlines.rs::create`, 5 migration tests |
 | 2 | PostgreSQL mirror schema (`server/migrations/`) | ✅ | S14 — `0001_mirror.sql`; + refresh tokens, logins, preferences (spec §8.1); `server/SCHEMA.md` |
 | 2 | RLS policies + portal_reader/portal_writer roles | ✅ | S14 — `0002_rls.sql`; + sync_writer, upload_scanner, portal_auth. **Gate passes** (10/10 server tests, mutation-checked) |
-| 3a | `services/sync_engine/projection.rs` — allow-list projections | ❌ | Security-relevant; tests must prove denied fields never serialise |
-| 3a | `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff | ❌ | |
-| 3a | `commands/sync.rs` — 15 commands | ❌ | Replaces the stub |
+| 3a | `services/sync_engine/projection.rs` — allow-list projections | ✅ | S15 — canary test fills every non-allowlisted column of every table and proves none reaches a payload; mutation-checked |
+| 3a | `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff | ✅ | S15 — + `wire.rs` (contract), `transport.rs` (mTLS, pinned CA), `tests.rs` (14 engine tests vs. in-memory server). Refuses `Unchanged` per item (mutation-checked) |
+| 3a | `0010_sync_outbox_triggers.sql` — outbox triggers + portal_notifications, invoice_disputes, sync_mirror_index | ✅ | S15 — triggers, not per-command enqueues, so no write path can skip the outbox |
+| 3a | `db/queries/sync.rs` + `db/queries/portal_users.rs` | ✅ | S15 |
+| 3a | `commands/sync.rs` — 15 commands + `configure_sync` | ✅ | S15 — replaces the stub; AppState gains `sync`; loop started in `lib.rs`; `Deadline.isClientVisible`, `keel.portal.*` in Deck |
 | 3a | `clean_metadata()` made real | ✅ | S13 — B07 closed. Sync engine must refuse `CleanOutcome::Unchanged` |
-| 3b | Sync server Axum routes (`server/`) | ❌ | mTLS, object storage, WS |
+| 3b | Sync server Axum routes (`server/`) | ❌ | mTLS, object storage, WS — implement against `wire.rs` (spec §12.1) |
 | 3c | Portal backend: FastAPI, OTP auth, JWT (`portal/backend/`) | ❌ | |
 | 4 | Portal frontend: 4 tabs (Matters/Documents/Invoices/Profile) | ❌ | |
 | 5 | Validation pass | ❌ | End-to-end share → download → upload → ingest → revoke |
@@ -389,6 +394,11 @@ bets: M35, M36, M38.
 | Dec 2026 | Metadata stripping fails closed and sniffs magic bytes | A recognised format we cannot clean is an error, never a silent pass-through; caller-supplied MIME types are never trusted |
 | Dec 2026 | DOCX tracked changes are ACCEPTED on export | What the client receives is the document as it currently reads; deletions, rejected moves and reviewer identities never leave the firm |
 | Dec 2026 | Unrecognised formats pass through but report `CleanOutcome::Unchanged` | Keeps in-firm use working for legacy .doc files; the portal sync engine refuses anything not `Stripped` |
+| Dec 2026 | Outbox rows are written by SQLite triggers, gated on `sync_state.is_enabled` | A command-level enqueue is forgotten the first time someone adds a write path; `UPDATE OF <mirrored columns>` also keeps private edits and the urgency refresh from waking the engine |
+| Dec 2026 | A client exists in the mirror only while it has a non-Revoked portal user; tombstones only for ids in `sync_mirror_index` | Data — even ids — of clients without portal access never reaches the server; revoking the last user removes the client's whole mirror in one cascade |
+| Dec 2026 | Uncleanable shared documents are refused per item, not per batch | One legacy .doc must not stop deadline updates for every client; the refusal stays visible in `sync_outbox.last_error` |
+| Dec 2026 | mTLS PEMs live in the OS keychain; server CA pinned, built-in roots disabled, https only | Secrets never in SQLite (root CLAUDE.md); a compromised public CA cannot impersonate the sync server |
+| Dec 2026 | Pull has no cursor — server returns all un-acked items, ack removes them | Idempotent re-pull after a crash needs no cursor bookkeeping; `pull_cursor` column left unused |
 | Aug 2026 | Mirror money is NUMERIC(14,2), rounded on projection | Desktop stores REAL; an invoice total shown to a client must never drift by floating-point noise |
 
 ---
@@ -399,10 +409,11 @@ bets: M35, M36, M38.
 # Key commands
 pnpm tauri dev          # Start Tauri desktop app in dev mode
 pnpm tauri build        # Build production binary
-cargo test              # Run Rust tests (from src-tauri/) — currently 84 passed, 1 ignored (manual real-file check)
+cargo test              # Run Rust tests (from src-tauri/) — currently 106 passed, 1 ignored (manual real-file check)
 cargo sqlx migrate run  # Apply pending migrations (from src-tauri/)
 cd server && PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test   # mirror RLS gate — 10 tests
-pnpm build              # Build Deck for production — currently 467 modules, 457kb
+pnpm build              # Build Deck for production — currently 472 modules, 498kb (run `pnpm install` first in a fresh container)
+pnpm test               # Deck has no test files yet — vitest exits 1 "No test files found" (pre-existing)
 
 # Environment variables needed
 ANTHROPIC_API_KEY=      # Claude API key for ai_router.rs
@@ -432,6 +443,7 @@ HETZNER_SYNC_URL=       # Sync server URL (Phase 2 M5)
 | Jul 19 2026 | S10: Track C candidate bets (planning only) — researched heypocket.com (Pocket AI notes: auto mind maps, Central Theme→Branches→Nodes, tap-to-transcript). Folded transcript/document mind maps into M25/M28; added roadmap §8 + TASKS.md Track C with M34 Matter Mind Map + M35 Limitation Engine⭐ + M36 Order Watcher⭐ + M37 Court-Rules Compiler + M38 Firm Brain⭐ + M39 Bench Analytics + M40 Client-Held Privilege Keys + M41 Vernacular Voice Intake (none sequenced) | specs/expansion-roadmap.md, TASKS.md, PROGRESS.md, SESSION-LOG/2026-07-19-S10-track-c-candidate-bets.md | No code changed — tests unaffected (33/33 as of S08) |
 | Dec 16 2026 | S13: B07 closed — real `clean_metadata()` in new `storage/metadata.rs` (PDF via lopdf, OOXML via zip, JPEG/PNG/TIFF by hand); fail-closed + verification; checked against real LibreOffice DOCX/PDF output. Raised B08 | src-tauri/src/storage/{metadata.rs,vault.rs,mod.rs}, Cargo.toml, specs/module-03-documents.md | cargo test: 79 passed, 1 ignored |
 | Dec 16 2026 | S14: M5 spec approved. Step 2 — desktop `0009_portal_sync.sql` (+ backfill + statutory-visible default), server crate scaffold, `0001_mirror.sql`, `0002_rls.sql` (5 roles, forced RLS everywhere, login lookup fn). RLS gate passes; mutation-checked | src-tauri/src/db/{migrations/0009_portal_sync.sql,mod.rs,queries/deadlines.rs,SCHEMA.md}, server/{Cargo.toml,src/lib.rs,migrations/*,tests/rls.rs,SCHEMA.md}, specs/module-05-portal.md, .gitignore | Keel: 84 passed, 1 ignored; server: 10/10 |
+| Dec 16 2026 | S15: M5 Step 3a — Keel sync engine. `services/sync_engine/{mod,wire,projection,transport,tests}.rs`, `0010_sync_outbox_triggers.sql` (25 triggers + 3 tables), `queries/{sync,portal_users}.rs`, 16 commands, keychain secret storage, Deck types/wrappers. Projection canary test + engine tests; both guards mutation-checked | src-tauri/src/{services/sync_engine/*,services/{mod,keychain}.rs,db/migrations/0010_sync_outbox_triggers.sql,db/queries/{sync,portal_users,deadlines,documents,mod}.rs,db/SCHEMA.md,commands/{sync,deadlines}.rs,lib.rs}, Cargo.toml, src/{lib/ipc-types.ts,lib/tauri.ts,stores/sync.ts}, specs/module-05-portal.md | Keel: 106 passed, 1 ignored; pnpm build: PASS |
 
 ---
 

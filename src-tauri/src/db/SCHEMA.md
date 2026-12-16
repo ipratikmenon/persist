@@ -18,6 +18,7 @@ Update this file after every migration. Never let it drift from the actual schem
 | `0007_sessions.sql` | Persistent sessions — 8-hour expiry, survives restart (B01) | Phase 1 Auth |
 | `0008_ip_assets.sql` | IP asset records + `deadlines.ip_asset_id` linkage (B02) | Phase 1 M2 ext |
 | `0009_portal_sync.sql` | Client portal sync — `deadlines.is_client_visible` (+ backfill), portal_users, sync_outbox, client_uploads, sync_state | Phase 2 M5 |
+| `0010_sync_outbox_triggers.sql` | Outbox triggers on every syncable table (fire only while sync is enabled); portal_notifications, invoice_disputes, sync_mirror_index; `client_uploads.mime_type` + `scan_status` | Phase 2 M5 |
 
 ---
 
@@ -434,6 +435,8 @@ Local audit copy of the inbound upload queue (0009). Created when the desktop pu
 | `document_id` | TEXT | FK → `documents(id)` once ingested into the vault |
 | `filename` | TEXT NOT NULL | Client-supplied — untrusted |
 | `sha256` | TEXT NOT NULL | Verified against the downloaded bytes before ingest |
+| `mime_type` | TEXT | Server-detected type (0010) — Keel only ingests PDF/DOCX/XLSX/PPTX/JPEG/PNG/TIFF |
+| `scan_status` | TEXT | Server scan verdict at pull time (0010): `Clean \| Infected \| Failed`; non-Clean ⇒ recorded as Rejected |
 | `status` | TEXT NOT NULL DEFAULT 'Pending' | `Pending \| Ingested \| Rejected`. CHECK: Ingested ⇒ `document_id`; Rejected ⇒ `rejection_reason` |
 | `rejection_reason` | TEXT | |
 | `uploaded_at` | DATETIME NOT NULL | Portal-side timestamp |
@@ -452,9 +455,85 @@ Single-row sync bookkeeping (0009). `id` is CHECK-constrained to 1; the row is i
 | `is_enabled` | INTEGER NOT NULL DEFAULT 0 | **Off by default.** CHECK: cannot be 1 without `server_url` |
 | `server_url` | TEXT | |
 | `last_pushed_at` / `last_pulled_at` | DATETIME | |
-| `pull_cursor` | TEXT | Opaque cursor returned by `GET /sync/pull` |
+| `pull_cursor` | TEXT | Reserved — unused. Pull is cursor-free: the server returns every un-acknowledged item and the ack removes them (idempotent re-pull) |
 | `last_error` | TEXT | |
 | `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+
+### `portal_notifications`
+
+Notifications the desktop generates for a client (0010). Projected to
+`mirror.client_notifications` (insert-only there — `read_at` lives only on the server).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `client_id` | TEXT NOT NULL | FK → `clients(id)` ON DELETE CASCADE |
+| `kind` | TEXT NOT NULL | `DocumentShared \| DeadlineUpcoming \| InvoiceIssued \| PaymentRecorded \| DocumentRequested` |
+| `title` | TEXT NOT NULL | Shown to the client |
+| `body` | TEXT | Shown to the client |
+| `matter_id` | TEXT | FK → `matters(id)` ON DELETE SET NULL |
+| `created_by` | TEXT | FK → `users(id)` — never projected |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+**Indexes:** `idx_portal_notifications_client`
+
+### `invoice_disputes`
+
+Client-raised invoice queries, pulled from `inbound.invoice_disputes` (0010). Recorded only
+if the invoice belongs to the raising client.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | TEXT PK | Same id as the inbound row (re-pull is idempotent) |
+| `client_id` | TEXT NOT NULL | FK → `clients(id)` |
+| `invoice_id` | TEXT NOT NULL | FK → `invoices(id)` |
+| `portal_user_id` | TEXT | FK → `portal_users(id)` ON DELETE SET NULL |
+| `reason` | TEXT NOT NULL | Client-authored — untrusted |
+| `status` | TEXT NOT NULL DEFAULT 'Open' | `Open \| Resolved`. CHECK: Resolved ⇒ `resolution` |
+| `resolution` / `resolved_by` / `resolved_at` | | Set by `resolve_invoice_dispute` |
+| `raised_at` | DATETIME NOT NULL | Portal-side timestamp |
+| `created_at` / `updated_at` | DATETIME NOT NULL DEFAULT now | |
+
+**Indexes:** `idx_invoice_disputes_status`
+
+### `sync_mirror_index`
+
+What the server holds, as acknowledged (0010). Tombstones are sent only for rows listed
+here, so data of a client without portal access never sends even an id to the server.
+Updated only after a successful push; a `Client` tombstone clears all of that client's rows.
+
+| Column | Type | Notes |
+|---|---|---|
+| `entity_type` | TEXT NOT NULL | Same values as `sync_outbox.entity_type` |
+| `entity_id` | TEXT NOT NULL | |
+| `client_id` | TEXT NOT NULL | Owning client |
+| `pushed_at` | DATETIME NOT NULL DEFAULT now | |
+
+**PK:** `(entity_type, entity_id)`. **Indexes:** `idx_sync_mirror_index_client`
+
+A child row cascaded away on the server (e.g. a payment whose invoice went back to
+Draft) may stay listed; the only effect is a later, harmless idempotent tombstone.
+
+### Sync outbox triggers (0010)
+
+25 triggers named `trg_sync_<table>_{ins,upd,del}` on clients, portal_users, matters,
+deadlines, ip_assets, documents, invoices, payments and portal_notifications. Each is
+gated `WHEN (SELECT is_enabled FROM sync_state WHERE id = 1) = 1` and inserts an
+`Upsert`/`Delete` row into `sync_outbox`. Rules:
+
+- `UPDATE OF` lists only mirrored columns — editing `internal_notes`, `clients.notes`,
+  rates, or the 15-minute urgency refresh enqueues nothing.
+- Deadline writes also enqueue their Matter (its next-deadline summary).
+  Payment writes also enqueue their Invoice. Portal-user writes also enqueue their Client
+  (portal access on/off decides whether the client exists in the mirror at all).
+- Documents fire only if shared before or after the write; invoices only if non-Draft
+  before or after.
+- An Upsert is a request to re-project, nothing more: the engine re-reads the row and
+  sends a tombstone if it is no longer visible. `services/sync_engine/projection.rs`
+  alone decides what leaves the machine.
+- Turning sync on (`db/queries/sync.rs::set_enabled`) enqueues a `Client` snapshot for
+  every portal-enabled client, so writes made while sync was off are not lost.
 
 ---
 

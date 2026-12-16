@@ -26,6 +26,8 @@ pub struct Deadline {
     pub notes:           Option<String>,
     pub completed_at:    Option<String>,
     pub completed_by:    Option<String>,
+    /// Appears in the client portal (spec module-05 §6). Statutory defaults to true.
+    pub is_client_visible: bool,
     pub created_at:      String,
     pub updated_at:      String,
 }

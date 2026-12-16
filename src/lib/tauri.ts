@@ -31,6 +31,13 @@ import type {
   Session,
   StatutoryTemplate,
   SyncStatus,
+  ClientUpload,
+  ConfigureSyncInput,
+  InvitePortalUserInput,
+  InvoiceDispute,
+  InvoiceDisputeStatus,
+  PortalUser,
+  RequestDocumentInput,
   TimeEntry,
   UnbilledSummary,
   UpdateClientInput,
@@ -172,5 +179,28 @@ export const keel = {
   sync: {
     status: () => invoke<SyncStatus>('sync_status'),
     trigger: () => invoke<SyncStatus>('trigger_sync'),
+    /** Partner/Admin. */
+    configure: (input: ConfigureSyncInput) => invoke<SyncStatus>('configure_sync', { input }),
+    /** Partner/Admin. Requires configure() first. */
+    setEnabled: (enabled: boolean) => invoke<SyncStatus>('set_sync_enabled', { enabled }),
+  },
+
+  // ---- Client portal ----------------------------------------------------
+  portal: {
+    inviteUser: (input: InvitePortalUserInput) => invoke<PortalUser>('invite_portal_user', { input }),
+    listUsers: (clientId: string) => invoke<PortalUser[]>('list_portal_users', { clientId }),
+    revokeUser: (id: string) => invoke<PortalUser>('revoke_portal_user', { id }),
+    shareDocument: (documentId: string) => invoke<DocumentMeta>('share_document', { documentId }),
+    unshareDocument: (documentId: string) => invoke<DocumentMeta>('unshare_document', { documentId }),
+    setDeadlineClientVisible: (id: string, visible: boolean) =>
+      invoke<Deadline>('set_deadline_client_visible', { id, visible }),
+    requestDocument: (input: RequestDocumentInput) => invoke<void>('request_document', { input }),
+    listPendingUploads: () => invoke<ClientUpload[]>('list_pending_uploads'),
+    ingestUpload: (id: string, matterId: string) =>
+      invoke<DocumentMeta>('ingest_client_upload', { id, matterId }),
+    rejectUpload: (id: string, reason: string) => invoke<void>('reject_client_upload', { id, reason }),
+    listDisputes: (status?: InvoiceDisputeStatus) => invoke<InvoiceDispute[]>('list_invoice_disputes', { status }),
+    resolveDispute: (id: string, resolution: string) =>
+      invoke<void>('resolve_invoice_dispute', { id, resolution }),
   },
 };

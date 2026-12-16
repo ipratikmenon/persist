@@ -114,6 +114,17 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> anyhow::Result<String> {
     Ok(path)
 }
 
+/// Share / unshare with the client portal. The outbox trigger enqueues the
+/// change; unsharing becomes a tombstone that removes the mirror row and object.
+pub async fn set_shared(pool: &SqlitePool, id: &str, shared: bool) -> anyhow::Result<Option<DocumentRow>> {
+    sqlx::query("UPDATE documents SET is_shared_with_client = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(shared as i64)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    get_by_id(pool, id).await
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

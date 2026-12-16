@@ -198,6 +198,8 @@ export interface Deadline {
   notes: string | null;
   completedAt: string | null;
   completedBy: string | null;
+  /** Shown to the client in the portal. Statutory deadlines default to true. */
+  isClientVisible: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -554,4 +556,76 @@ export interface SyncStatus {
   lastSyncedAt: string | null;
   isSyncing: boolean;
   pendingChanges: number;
+  /** Master switch — off by default (spec module-05 §8.1). */
+  isEnabled: boolean;
+  /** Server URL set and the client certificate, key and CA are in the keychain. */
+  serverConfigured: boolean;
+  serverUrl: string | null;
+  lastError: string | null;
+}
+
+/** Server URL + mTLS PEMs. PEMs are stored in the OS keychain; omit one to keep the stored value. */
+export interface ConfigureSyncInput {
+  serverUrl: string;
+  clientCertPem?: string;
+  clientKeyPem?: string;
+  serverCaPem?: string;
+}
+
+export type PortalUserStatus = 'Invited' | 'Active' | 'Suspended' | 'Revoked';
+
+export interface PortalUser {
+  id: string;
+  clientId: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  status: PortalUserStatus;
+  invitedBy: string;
+  invitedAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface InvitePortalUserInput {
+  clientId: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+}
+
+export interface RequestDocumentInput {
+  matterId: string;
+  title: string;
+  body?: string;
+}
+
+export type ClientUploadStatus = 'Pending' | 'Ingested' | 'Rejected';
+
+export interface ClientUpload {
+  id: string;
+  clientId: string;
+  portalUserId: string | null;
+  matterId: string | null;
+  documentId: string | null;
+  filename: string;
+  mimeType: string | null;
+  scanStatus: string | null;
+  status: ClientUploadStatus;
+  rejectionReason: string | null;
+  uploadedAt: string;
+}
+
+export type InvoiceDisputeStatus = 'Open' | 'Resolved';
+
+export interface InvoiceDispute {
+  id: string;
+  clientId: string;
+  invoiceId: string;
+  portalUserId: string | null;
+  reason: string;
+  status: InvoiceDisputeStatus;
+  resolution: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  raisedAt: string;
 }

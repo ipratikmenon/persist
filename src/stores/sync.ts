@@ -11,6 +11,10 @@ export const useSyncStore = create<SyncStore>((set) => ({
     lastSyncedAt: null,
     isSyncing: false,
     pendingChanges: 0,
+    isEnabled: false,
+    serverConfigured: false,
+    serverUrl: null,
+    lastError: null,
   },
   setStatus: (status) => set({ status }),
 }));

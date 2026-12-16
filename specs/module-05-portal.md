@@ -1,6 +1,6 @@
 # Persist — Module 05: Client Portal & Sync
 **Phase:** 2
-**Status:** Approved 2026-12-16 (attorney sign-off, S14). Step 2 (schema) complete — see §8.1
+**Status:** Approved 2026-12-16 (attorney sign-off, S14). Step 2 (schema) complete — see §8.1. Step 3a (Keel sync engine) complete — see §11.1, §12.1
 **Last updated:** 2026-12-16
 
 ---
@@ -15,7 +15,7 @@ This module spans three surfaces:
 
 | Surface | Location | Role |
 |---|---|---|
-| Sync client | `src-tauri/src/commands/sync.rs` + `services/sync_engine.rs` | Pushes the public subset from desktop SQLite; pulls client-originated items back |
+| Sync client | `src-tauri/src/commands/sync.rs` + `services/sync_engine/` | Pushes the public subset from desktop SQLite; pulls client-originated items back |
 | Sync server | `server/` (Axum + PostgreSQL) | Receives pushes, writes the mirror, holds the inbound queue. No business logic |
 | Client portal | `portal/backend` (FastAPI) + `portal/frontend` (React) | Authenticates clients, serves their own rows only |
 
@@ -574,6 +574,7 @@ endpoints accept no other authentication. A stolen portal JWT cannot reach them.
 |---|---|---|---|
 | `sync_status` | `()` | `SyncStatus` | Replaces the stub; real `pending_changes` from `sync_outbox` |
 | `trigger_sync` | `()` | `SyncStatus` | Manual push+pull; async, never blocks the UI |
+| `configure_sync` | `ConfigureSyncInput` | `SyncStatus` | Partner/Admin. Server URL + mTLS PEMs (added S15 — see §11.1) |
 | `set_sync_enabled` | `enabled: bool` | `SyncStatus` | Master switch — off by default until configured |
 | `invite_portal_user` | `InvitePortalUserInput` | `PortalUser` | Partner/Associate only |
 | `list_portal_users` | `client_id` | `Vec<PortalUser>` | |
@@ -591,10 +592,45 @@ endpoints accept no other authentication. A stolen portal JWT cannot reach them.
 `SyncStatus` keeps its existing shape (`last_synced_at`, `is_syncing`,
 `pending_changes`) so the Deck sync store needs no rework.
 
-**Background sync.** `services/sync_engine.rs` runs on a `tokio::spawn` loop —
+**Background sync.** `services/sync_engine/mod.rs` runs on a `tokio::spawn` loop —
 push every 5 minutes when there is outbox work, pull every 15 minutes — plus the
 WebSocket connection described in `server/SERVER-RULES.md`. Same pattern as
 `deadline_watcher.rs`.
+
+### 11.1 Step 3a notes (S15 — implemented)
+
+- **16 commands, not 15.** `configure_sync` (Partner/Admin) takes the server URL
+  (https only; no credentials, query or fragment) and the client certificate,
+  PKCS#8 key and pinned server CA as PEM. PEMs go to the OS keychain
+  (`services/keychain.rs::store_secret`), never SQLite. `set_sync_enabled(true)`
+  refuses until they are present.
+- **`SyncStatus`** keeps `lastSyncedAt / isSyncing / pendingChanges` and adds
+  `isEnabled`, `serverConfigured`, `serverUrl`, `lastError`. It is now serialised
+  camelCase, as `ipc-types.ts` always expected (the stub sent snake_case).
+- **Roles.** Share/unshare, deadline visibility, invite/revoke and dispute
+  resolution: Partner, Associate, Admin. Configure / enable: Partner, Admin.
+  Requesting documents, ingesting/rejecting uploads, reading lists: any signed-in user.
+- **Outbox by trigger** (`0010_sync_outbox_triggers.sql`), not per command, so no
+  write path can skip it. Triggers are silent while sync is off; turning it on
+  enqueues a snapshot per portal-enabled client.
+- **A client exists in the mirror only while it has a non-Revoked portal user.**
+  Inviting the first user pushes that client's full visible snapshot; revoking
+  the last sends a `Client` tombstone (mirror cascades). Data of other clients
+  never leaves the machine — not even ids (`sync_mirror_index` gates tombstones).
+- **Document refusal is per item.** A shared document whose metadata cannot be
+  removed (`CleanOutcome::Unchanged`, e.g. legacy `.doc`) stays in the outbox with
+  `last_error = "refusing to share: …"`; the rest of the batch still goes.
+- **Backoff.** 1, 2, 4 … minutes after consecutive failures, capped at 30. Push
+  every 5 minutes when there is work (again at the next one-minute tick if a batch of 500 left
+  more), pull every 15. Unshare and revoke push immediately (best effort).
+- **Ingest.** Pending + `Clean` only; matter must belong to the uploading client;
+  downloaded bytes must match the recorded sha256 (mismatch ⇒ Rejected + acked);
+  the file is metadata-cleaned, must be an allowed format, then vault-encrypted
+  as category `Correspondence`, `uploaded_by = client:<portal_user_id>`, unshared.
+  Client filenames are reduced to a bare, control-free name.
+- **Not in 3a:** the WebSocket (`WS /sync/live`) — Step 3b; automatic
+  `DocumentShared/DeadlineUpcoming/InvoiceIssued` notifications — deferred
+  (a notification outlives an unshare and would leak the filename).
 
 ---
 
@@ -603,7 +639,7 @@ WebSocket connection described in `server/SERVER-RULES.md`. Same pattern as
 | Route | Auth | Purpose |
 |---|---|---|
 | `POST /sync/push` | mTLS | Batch of projected upserts/deletes → mirror |
-| `GET  /sync/pull` | mTLS | Pending inbound items since cursor |
+| `GET  /sync/pull` | mTLS | Every un-acknowledged inbound item (no cursor — see §12.1) |
 | `POST /sync/ack` | mTLS | Mark inbound items Ingested/Rejected |
 | `POST /sync/documents` | mTLS | Upload a shared document object; returns object_key |
 | `DELETE /sync/documents/{key}` | mTLS | Remove an unshared document object |
@@ -613,6 +649,26 @@ WebSocket connection described in `server/SERVER-RULES.md`. Same pattern as
 
 The server validates payload shape and writes. It contains **no** rule about
 what may be shared — that decision was made by the projection on the desktop.
+
+### 12.1 Wire contract (fixed by Step 3a — `services/sync_engine/wire.rs`)
+
+`wire.rs` is the single definition of every shape that crosses the network;
+Step 3b implements the server side against it. Obligations on the server:
+
+- `POST /sync/push` body `{batch_id, items:[{op:"Upsert", record:{entity, data}} | {op:"Delete", entity, id}]}`.
+  Items arrive upserts parents-first, deletes children-first. Apply the batch
+  **atomically and idempotently** (upsert by id; deleting an unknown id is a no-op).
+- A `Document` tombstone also deletes its stored object — so
+  `DELETE /sync/documents/{key}` is not called by the desktop.
+- `POST /sync/documents` takes the cleaned bytes with headers
+  `X-Persist-Object-Kind` (`Document | InvoicePdf`), `X-Persist-Entity-Id`,
+  `X-Persist-Sha256`; verifies the hash; returns `{object_key}`.
+- `Notification` upserts are insert-only — never overwrite `read_at`.
+- `GET /sync/pull` returns every inbound upload, dispute and login not yet
+  acknowledged, uploads only once their scan has finished. No cursor:
+  `POST /sync/ack {uploads:[{id,status,reason}], disputes:[id], logins:[id]}`
+  removes them, and acks are idempotent. `sync_state.pull_cursor` is unused.
+- `GET /sync/uploads/{id}/object` streams the quarantined bytes (desktop caps at 26 MB).
 
 ---
 
@@ -724,7 +780,7 @@ testable, in dependency order:
   asserting that denied fields are absent from every payload
 - `services/sync_engine/mod.rs` — outbox drain, push/pull, backoff
 - `db/queries/sync.rs`, `db/queries/portal_users.rs`
-- `commands/sync.rs` — all 15 commands
+- `commands/sync.rs` — all 15 commands (+ `configure_sync`, §11.1) — **done S15**
 - Make `clean_metadata()` real (B07)
 - **Gate:** `cargo test` green; projection tests prove no denied field escapes
 

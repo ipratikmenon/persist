@@ -7,3 +7,5 @@ pub mod users;     // Phase 1 Auth
 pub mod sessions;  // Phase 1 Auth — persistent sessions (B01)
 
 pub mod billing;   // Phase 2 Module 4
+pub mod sync;          // Phase 2 Module 5 — outbox, sync state, allow-listed sources, inbound
+pub mod portal_users;  // Phase 2 Module 5

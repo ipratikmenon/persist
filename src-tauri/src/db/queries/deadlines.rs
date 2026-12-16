@@ -20,6 +20,7 @@ pub struct DeadlineRow {
     pub notes:           Option<String>,
     pub completed_at:    Option<String>,
     pub completed_by:    Option<String>,
+    pub is_client_visible: i64,
     pub created_at:      String,
     pub updated_at:      String,
 }
@@ -54,6 +55,7 @@ impl From<DeadlineRow> for Deadline {
             notes:           r.notes,
             completed_at:    r.completed_at,
             completed_by:    r.completed_by,
+            is_client_visible: r.is_client_visible != 0,
             created_at:      r.created_at,
             updated_at:      r.updated_at,
         }
@@ -106,7 +108,7 @@ pub fn urgency_for(due_date: &str, status: &str) -> &'static str {
 pub async fn get_by_id(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Deadline>> {
     let row = sqlx::query_as::<_, DeadlineRow>(
         "SELECT id, matter_id, ip_asset_id, docketing_event, event_type, due_date, status, urgency,
-                notes, completed_at, completed_by, created_at, updated_at
+                notes, completed_at, completed_by, is_client_visible, created_at, updated_at
          FROM deadlines WHERE id = ?"
     )
     .bind(id)
@@ -119,7 +121,7 @@ pub async fn get_by_id(pool: &SqlitePool, id: &str) -> anyhow::Result<Option<Dea
 pub async fn list_for_matter(pool: &SqlitePool, matter_id: &str) -> anyhow::Result<Vec<Deadline>> {
     let rows = sqlx::query_as::<_, DeadlineRow>(
         "SELECT id, matter_id, ip_asset_id, docketing_event, event_type, due_date, status, urgency,
-                notes, completed_at, completed_by, created_at, updated_at
+                notes, completed_at, completed_by, is_client_visible, created_at, updated_at
          FROM deadlines
          WHERE matter_id = ?
          ORDER BY due_date ASC, created_at ASC"
@@ -192,6 +194,17 @@ pub async fn create(
     get_by_id(pool, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Deadline not found after insert"))
+}
+
+/// Attorney override of portal visibility (spec §6). The outbox trigger
+/// enqueues the change; the engine pushes an upsert or a tombstone.
+pub async fn set_client_visible(pool: &SqlitePool, id: &str, visible: bool) -> anyhow::Result<Option<Deadline>> {
+    sqlx::query("UPDATE deadlines SET is_client_visible = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(visible as i64)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    get_by_id(pool, id).await
 }
 
 pub async fn update(

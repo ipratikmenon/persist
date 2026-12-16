@@ -1,4 +1,5 @@
-// Keychain — OS-native secret storage for the session token.
+// Keychain — OS-native secret storage for the session token and the sync
+// server mTLS material (client certificate, key, pinned CA).
 //
 // specs/auth-rbac.md: "Session tokens: UUIDs stored in OS keychain
 // (src-tauri/services/keychain.rs). Never in SQLite plaintext."
@@ -85,25 +86,70 @@ impl Keychain {
     }
 
     // -----------------------------------------------------------------------
+    // Named secrets (sync mTLS material). Same backends and fallback rules as
+    // the session token; each secret gets its own keychain entry / 0600 file.
+    // -----------------------------------------------------------------------
 
-    #[cfg(unix)]
-    fn write_fallback(&self, token: &str) -> std::io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600) // owner read/write only
-            .open(&self.fallback_path)?;
-        f.write_all(token.as_bytes())
+    fn secret_fallback(&self, name: &str) -> PathBuf {
+        let dir = self.fallback_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        dir.join(format!(".secret_{name}"))
     }
 
-    #[cfg(not(unix))]
-    fn write_fallback(&self, token: &str) -> std::io::Result<()> {
-        // Windows: the app data directory is already per-user ACL'd.
-        let mut f = std::fs::File::create(&self.fallback_path)?;
-        f.write_all(token.as_bytes())
+    pub fn store_secret(&self, name: &str, value: &str) -> std::io::Result<()> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, name) {
+            if entry.set_password(value).is_ok() {
+                let _ = std::fs::remove_file(self.secret_fallback(name));
+                return Ok(());
+            }
+        }
+        write_owner_only(&self.secret_fallback(name), value)
     }
+
+    pub fn load_secret(&self, name: &str) -> Option<String> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, name) {
+            match entry.get_password() {
+                Ok(v) if !v.trim().is_empty() => return Some(v),
+                Ok(_) => return None,
+                Err(_) => {}
+            }
+        }
+        match std::fs::read_to_string(self.secret_fallback(name)) {
+            Ok(s) if !s.trim().is_empty() => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn clear_secret(&self, name: &str) {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, name) {
+            let _ = entry.delete_credential();
+        }
+        let _ = std::fs::remove_file(self.secret_fallback(name));
+    }
+
+    // -----------------------------------------------------------------------
+
+    fn write_fallback(&self, token: &str) -> std::io::Result<()> {
+        write_owner_only(&self.fallback_path, token)
+    }
+}
+
+#[cfg(unix)]
+fn write_owner_only(path: &Path, value: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600) // owner read/write only
+        .open(path)?;
+    f.write_all(value.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_owner_only(path: &Path, value: &str) -> std::io::Result<()> {
+    // Windows: the app data directory is already per-user ACL'd.
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(value.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
