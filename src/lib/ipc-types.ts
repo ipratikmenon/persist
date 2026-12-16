@@ -564,6 +564,18 @@ export interface SyncStatus {
   lastError: string | null;
 }
 
+/** A queued change that could not be sent — e.g. a shared document whose metadata cannot be removed. */
+export interface SyncIssue {
+  entityType: 'Client' | 'PortalUser' | 'Matter' | 'Deadline' | 'IpAsset' | 'Document' | 'Invoice' | 'Payment' | 'Notification';
+  entityId: string;
+  /** Filename, deadline, matter title or name — null if the row no longer exists. */
+  label: string | null;
+  matterId: string | null;
+  error: string;
+  attempts: number;
+  updatedAt: string;
+}
+
 /** Server URL + mTLS PEMs. PEMs are stored in the OS keychain; omit one to keep the stored value. */
 export interface ConfigureSyncInput {
   serverUrl: string;

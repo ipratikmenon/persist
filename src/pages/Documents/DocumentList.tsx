@@ -16,6 +16,7 @@ import { keel } from '@/lib/tauri';
 import { colors, fonts, fontSizes, radius, spacing, shadows } from '@/design-system/tokens';
 import { transition, stagger } from '@/design-system/motion';
 import { AnimatedUploadDrawer } from './UploadDrawer';
+import { ShareToggle } from '@/components/portal/ShareToggle';
 
 // ---------------------------------------------------------------------------
 // Category chips
@@ -87,11 +88,12 @@ const rowVariants = {
 interface DocRowProps {
   doc: DocumentMeta;
   onDelete: (id: string) => void;
+  onUpdate: (doc: DocumentMeta) => void;
   onMatterClick: (matterId: string) => void;
   matterTitle: string;
 }
 
-function DocRow({ doc, onDelete, onMatterClick, matterTitle }: DocRowProps) {
+function DocRow({ doc, onDelete, onUpdate, onMatterClick, matterTitle }: DocRowProps) {
   const shouldReduce = useReducedMotion();
   const [hovered, setHovered] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -212,19 +214,9 @@ function DocRow({ doc, onDelete, onMatterClick, matterTitle }: DocRowProps) {
         {uploadedDate}
       </td>
 
-      {/* Shared badge */}
+      {/* Client portal sharing */}
       <td style={{ padding: `${spacing[3]} ${spacing[4]}`, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-        {doc.isSharedWithClient && (
-          <span style={{
-            fontSize: 10,
-            fontFamily: fonts.mono,
-            color: colors.statusClear,
-            letterSpacing: '0.04em',
-            textTransform: 'uppercase' as const,
-          }}>
-            Shared
-          </span>
-        )}
+        <ShareToggle doc={doc} onChange={onUpdate} />
       </td>
 
       {/* Actions */}
@@ -358,6 +350,7 @@ export default function DocumentList() {
   useEffect(() => { loadAll(); }, [loadAll]);
 
   const handleDelete = (id: string) => setDocs(prev => prev.filter(d => d.id !== id));
+  const handleUpdate = (doc: DocumentMeta) => setDocs(prev => prev.map(d => d.id === doc.id ? doc : d));
 
   const filtered = activeCategory === 'All'
     ? docs
@@ -489,7 +482,7 @@ export default function DocumentList() {
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
             <tr style={{ borderBottom: `0.5px solid ${colors.border}` }}>
-              {['Document', 'Category', 'Matter', 'Size', 'Uploaded', '', ''].map((h, i) => (
+              {['Document', 'Category', 'Matter', 'Size', 'Uploaded', 'Client', ''].map((h, i) => (
                 <th key={i} style={{
                   padding: i === 0
                     ? `${spacing[3]} ${spacing[4]} ${spacing[3]} ${spacing[5]}`
@@ -535,6 +528,7 @@ export default function DocumentList() {
                     doc={doc}
                     matterTitle={matterTitles[doc.matterId] ?? doc.matterId}
                     onDelete={handleDelete}
+                    onUpdate={handleUpdate}
                     onMatterClick={(id) => navigate(`/matters/${id}`)}
                   />
                 ))

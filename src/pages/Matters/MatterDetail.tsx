@@ -11,6 +11,8 @@ import { MatterStatusBadge } from '@/components/matters/MatterStatusBadge';
 import { colors, fonts, fontSizes, radius, spacing } from '@/design-system/tokens';
 import { transition } from '@/design-system/motion';
 import { AnimatedUploadDrawer } from '@/pages/Documents/UploadDrawer';
+import { ShareToggle } from '@/components/portal/ShareToggle';
+import { RequestDocumentDrawer } from '@/components/portal/RequestDocumentDrawer';
 
 // ---------------------------------------------------------------------------
 // Tabs
@@ -305,11 +307,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function DocumentsTab({ matterId }: { matterId: string }) {
+function DocumentsTab({ matterId, matterTitle }: { matterId: string; matterTitle: string }) {
   const shouldReduce = useReducedMotion();
   const [docs, setDocs] = useState<DocumentMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [requested, setRequested] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -361,8 +365,28 @@ function DocumentsTab({ matterId }: { matterId: string }) {
 
   return (
     <div>
-      {/* Upload button */}
-      <div style={{ marginBottom: spacing[5], display: 'flex', justifyContent: 'flex-end' }}>
+      {/* Upload + request buttons */}
+      <div style={{ marginBottom: spacing[5], display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: spacing[3] }}>
+        {requested && (
+          <span role="status" style={{ fontSize: fontSizes.label, color: colors.statusClear, fontFamily: fonts.ui }}>
+            Request sent to the client portal
+          </span>
+        )}
+        <button
+          onClick={() => { setRequested(false); setRequestOpen(true); }}
+          style={{
+            padding: `${spacing[2]} ${spacing[5]}`,
+            borderRadius: radius.button,
+            border: `0.5px solid ${colors.accentPrimary}`,
+            background: 'transparent',
+            color: colors.accentPrimary,
+            fontFamily: fonts.ui,
+            fontSize: fontSizes.body,
+            cursor: 'pointer',
+          }}
+        >
+          Request from client
+        </button>
         <button
           onClick={() => setUploadOpen(true)}
           style={{
@@ -462,6 +486,12 @@ function DocumentsTab({ matterId }: { matterId: string }) {
                   </div>
                 </div>
 
+                {/* Client portal sharing — always visible so the state is never hidden */}
+                <ShareToggle
+                  doc={doc}
+                  onChange={updated => setDocs(prev => prev.map(d => d.id === updated.id ? updated : d))}
+                />
+
                 {/* Actions */}
                 <AnimatePresence>
                   {hovered && (
@@ -501,6 +531,14 @@ function DocumentsTab({ matterId }: { matterId: string }) {
         matterId={matterId}
         onClose={() => setUploadOpen(false)}
         onUploaded={loadDocs}
+      />
+
+      <RequestDocumentDrawer
+        open={requestOpen}
+        matterId={matterId}
+        matterTitle={matterTitle}
+        onClose={() => setRequestOpen(false)}
+        onRequested={() => setRequested(true)}
       />
     </div>
   );
@@ -582,7 +620,7 @@ export default function MatterDetail() {
   const tabContent = {
     overview:  <OverviewTab matter={matter} />,
     parties:   <PartiesTab matter={matter} />,
-    documents: <DocumentsTab matterId={matter.id} />,
+    documents: <DocumentsTab matterId={matter.id} matterTitle={matter.title} />,
     deadlines: <DeadlinesTab matterId={matter.id} />,
   };
 

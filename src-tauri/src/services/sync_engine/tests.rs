@@ -298,6 +298,20 @@ async fn a_document_that_cannot_be_cleaned_is_refused_but_does_not_block_the_res
     let rows = q::pending_outbox(&fx.pool, 10).await.unwrap();
     assert_eq!(rows.len(), 1, "kept for the attorney to see");
     assert!(rows[0].last_error.as_deref().unwrap().contains("refusing to share"), "{:?}", rows[0].last_error);
+
+    // The attorney sees which document, on which matter, and why.
+    let issues = q::outbox_issues(&fx.pool, 50).await.unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].entity_type, "Document");
+    assert_eq!(issues[0].label.as_deref(), Some("old-opinion.doc"));
+    assert_eq!(issues[0].matter_id.as_deref(), Some("M-1"));
+    assert!(issues[0].last_error.contains("refusing to share"));
+
+    // Unsharing resolves it: the tombstone is skipped (never mirrored) and the row clears.
+    fx.exec("UPDATE documents SET is_shared_with_client = 0 WHERE id = 'doc-legacy'").await;
+    fx.engine().push_once().await.unwrap();
+    assert!(q::outbox_issues(&fx.pool, 50).await.unwrap().is_empty());
+    assert_eq!(fx.outbox().await, 0);
 }
 
 #[tokio::test]

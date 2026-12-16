@@ -101,6 +101,19 @@ impl From<sq::InvoiceDisputeRow> for InvoiceDispute {
     }
 }
 
+/// A change that could not be sent (e.g. a shared document whose metadata cannot be removed).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncIssue {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub label: Option<String>,
+    pub matter_id: Option<String>,
+    pub error: String,
+    pub attempts: i64,
+    pub updated_at: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigureSyncInput {
@@ -254,6 +267,17 @@ pub async fn set_sync_enabled(enabled: bool, state: tauri::State<'_, AppState>) 
         push_soon(&state, pool);
     }
     status(&state).await
+}
+
+/// Queued changes that have failed, worst first — so a refused document is never silent.
+#[tauri::command]
+pub async fn list_sync_issues(state: tauri::State<'_, AppState>) -> Result<Vec<SyncIssue>, String> {
+    require(&state, &[], "view sync issues").await?;
+    let rows = sq::outbox_issues(&pool(&state).await, 100).await.map_err(err)?;
+    Ok(rows.into_iter().map(|r| SyncIssue {
+        entity_type: r.entity_type, entity_id: r.entity_id, label: r.label, matter_id: r.matter_id,
+        error: r.last_error, attempts: r.attempts, updated_at: r.updated_at,
+    }).collect())
 }
 
 // ---------------------------------------------------------------------------

@@ -12,8 +12,8 @@
 
 **Phase:** 2 — Billing & Client Portal
 **Week:** 3
-**Active module:** Phase 2 M5 Client Portal — Steps 2 (schema + RLS) and 3a (Keel sync engine) COMPLETE, gates passing. Next: Step 3b (sync server).
-**Last session completed:** S15 — 2026-12-16 — M5 Step 3a: `services/sync_engine/` (wire contract, allow-list projection, mTLS transport, outbox push/pull/ingest), `0010_sync_outbox_triggers.sql`, `queries/{sync,portal_users}.rs`, 16 commands in `commands/sync.rs`, Deck types + wrappers. Gate passes (mutation-checked). S13/S14 same day.
+**Active module:** Phase 2 M5 Client Portal — Steps 2, 3a and the desktop portal UI COMPLETE. Next: Step 3b (sync server).
+**Last session completed:** S16 — 2026-12-16 — M5 desktop portal UI: `/portal` (Inbox, Disputes, Access, Sync), share + client-visible toggles, request-document drawer, sidebar sync health + badge, `list_sync_issues`; first Deck tests (37). Before that, S15 — M5 Step 3a: `services/sync_engine/` (wire contract, allow-list projection, mTLS transport, outbox push/pull/ingest), `0010_sync_outbox_triggers.sql`, `queries/{sync,portal_users}.rs`, 16 commands in `commands/sync.rs`, Deck types + wrappers. Gate passes (mutation-checked). S13/S14 same day.
 **Last updated:** 2026-12-16
 
 ---
@@ -22,7 +22,7 @@
 
 > Fill this section at the start of a session. Clear it when done.
 
-**Nothing in progress.** M5 Step 3a done (S15).
+**Nothing in progress.** M5 Step 3a (S15) and desktop portal UI (S16) done.
 
 Next: **M5 Step 3b — Sync server** (`server/`, Axum; spec §12, §12.1):
   - Implement the server side of `src-tauri/src/services/sync_engine/wire.rs` — copy the
@@ -33,8 +33,9 @@ Next: **M5 Step 3b — Sync server** (`server/`, Axum; spec §12, §12.1):
   - mTLS (client cert required), connect as `sync_writer`; object storage client; WS later
   - Gate: desktop `HttpTransport` pushes and pulls against a local server
     (an integration test that drives `Engine` with the real transport is the natural gate)
-Desktop UI for M5 (settings panel, share toggles, upload inbox, disputes) is not built yet —
-the commands and `keel.portal.*` wrappers exist; schedule it with Step 4 or as its own step.
+  - Also store the upload rejection reason server-side (`inbound.client_uploads` has no column for
+    it; the desktop acks it) if the portal is to show it — the Deck copy avoids promising that
+Desktop portal UI is built (S16) against mocked IPC; it has not run against a real server yet.
 
 Server tests need PostgreSQL: `PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test`
 (in a fresh container: `pg_ctlcluster 16 main start` + set the postgres password — see S14 log).
@@ -220,6 +221,7 @@ Server tests need PostgreSQL: `PERSIST_TEST_PG_URL=postgres://postgres:postgres@
 | 3a | `db/queries/sync.rs` + `db/queries/portal_users.rs` | ✅ | S15 |
 | 3a | `commands/sync.rs` — 15 commands + `configure_sync` | ✅ | S15 — replaces the stub; AppState gains `sync`; loop started in `lib.rs`; `Deadline.isClientVisible`, `keel.portal.*` in Deck |
 | 3a | `clean_metadata()` made real | ✅ | S13 — B07 closed. Sync engine must refuse `CleanOutcome::Unchanged` |
+| 3a+ | Desktop portal UI (`src/pages/Portal/`, `src/components/portal/`) | ✅ | S16 — Inbox / Disputes / Access / Sync tabs, share + client-visible toggles, request drawer, sidebar health + badge; `list_sync_issues` command; 37 Deck tests |
 | 3b | Sync server Axum routes (`server/`) | ❌ | mTLS, object storage, WS — implement against `wire.rs` (spec §12.1) |
 | 3c | Portal backend: FastAPI, OTP auth, JWT (`portal/backend/`) | ❌ | |
 | 4 | Portal frontend: 4 tabs (Matters/Documents/Invoices/Profile) | ❌ | |
@@ -394,6 +396,8 @@ bets: M35, M36, M38.
 | Dec 2026 | Metadata stripping fails closed and sniffs magic bytes | A recognised format we cannot clean is an error, never a silent pass-through; caller-supplied MIME types are never trusted |
 | Dec 2026 | DOCX tracked changes are ACCEPTED on export | What the client receives is the document as it currently reads; deletions, rejected moves and reviewer identities never leave the firm |
 | Dec 2026 | Unrecognised formats pass through but report `CleanOutcome::Unchanged` | Keeps in-firm use working for legacy .doc files; the portal sync engine refuses anything not `Stripped` |
+| Dec 2026 | A shared document the engine refuses shows "⚠ Not sent", never "Shared"; `list_sync_issues` labels failed outbox rows | An attorney must not believe a client has a document they do not; the fix (convert to PDF) is offered where the problem is shown |
+| Dec 2026 | Portal UI copy states only what the system does today (no invite email, no dispute push, rejection reason not yet stored server-side) | Firm users act on what the screen tells them; an overstated promise to a client is worse than a missing feature |
 | Dec 2026 | Outbox rows are written by SQLite triggers, gated on `sync_state.is_enabled` | A command-level enqueue is forgotten the first time someone adds a write path; `UPDATE OF <mirrored columns>` also keeps private edits and the urgency refresh from waking the engine |
 | Dec 2026 | A client exists in the mirror only while it has a non-Revoked portal user; tombstones only for ids in `sync_mirror_index` | Data — even ids — of clients without portal access never reaches the server; revoking the last user removes the client's whole mirror in one cascade |
 | Dec 2026 | Uncleanable shared documents are refused per item, not per batch | One legacy .doc must not stop deadline updates for every client; the refusal stays visible in `sync_outbox.last_error` |
@@ -412,8 +416,8 @@ pnpm tauri build        # Build production binary
 cargo test              # Run Rust tests (from src-tauri/) — currently 106 passed, 1 ignored (manual real-file check)
 cargo sqlx migrate run  # Apply pending migrations (from src-tauri/)
 cd server && PERSIST_TEST_PG_URL=postgres://postgres:postgres@localhost:5432/postgres cargo test   # mirror RLS gate — 10 tests
-pnpm build              # Build Deck for production — currently 472 modules, 498kb (run `pnpm install` first in a fresh container)
-pnpm test               # Deck has no test files yet — vitest exits 1 "No test files found" (pre-existing)
+pnpm build              # Build Deck for production — currently 486 modules, 540kb (run `pnpm install` first in a fresh container)
+pnpm test --run         # Deck tests (vitest + RTL, jsdom) — currently 37 passed in 4 files
 
 # Environment variables needed
 ANTHROPIC_API_KEY=      # Claude API key for ai_router.rs
@@ -443,6 +447,7 @@ HETZNER_SYNC_URL=       # Sync server URL (Phase 2 M5)
 | Jul 19 2026 | S10: Track C candidate bets (planning only) — researched heypocket.com (Pocket AI notes: auto mind maps, Central Theme→Branches→Nodes, tap-to-transcript). Folded transcript/document mind maps into M25/M28; added roadmap §8 + TASKS.md Track C with M34 Matter Mind Map + M35 Limitation Engine⭐ + M36 Order Watcher⭐ + M37 Court-Rules Compiler + M38 Firm Brain⭐ + M39 Bench Analytics + M40 Client-Held Privilege Keys + M41 Vernacular Voice Intake (none sequenced) | specs/expansion-roadmap.md, TASKS.md, PROGRESS.md, SESSION-LOG/2026-07-19-S10-track-c-candidate-bets.md | No code changed — tests unaffected (33/33 as of S08) |
 | Dec 16 2026 | S13: B07 closed — real `clean_metadata()` in new `storage/metadata.rs` (PDF via lopdf, OOXML via zip, JPEG/PNG/TIFF by hand); fail-closed + verification; checked against real LibreOffice DOCX/PDF output. Raised B08 | src-tauri/src/storage/{metadata.rs,vault.rs,mod.rs}, Cargo.toml, specs/module-03-documents.md | cargo test: 79 passed, 1 ignored |
 | Dec 16 2026 | S14: M5 spec approved. Step 2 — desktop `0009_portal_sync.sql` (+ backfill + statutory-visible default), server crate scaffold, `0001_mirror.sql`, `0002_rls.sql` (5 roles, forced RLS everywhere, login lookup fn). RLS gate passes; mutation-checked | src-tauri/src/db/{migrations/0009_portal_sync.sql,mod.rs,queries/deadlines.rs,SCHEMA.md}, server/{Cargo.toml,src/lib.rs,migrations/*,tests/rls.rs,SCHEMA.md}, specs/module-05-portal.md, .gitignore | Keel: 84 passed, 1 ignored; server: 10/10 |
+| Dec 16 2026 | S16: M5 desktop portal UI — `/portal` page (Inbox, Disputes, Access, Sync), `ShareToggle` (vault + matter docs), `ClientVisibleToggle` (docket), `RequestDocumentDrawer`, `SyncIndicator` + nav badge, `PortalDrawer`; `list_sync_issues` Keel command + query; `src/test-setup.ts` + first Deck tests; nav highlight fix (Dockets vs Pipeline). Screenshot-checked with mocked IPC | src/{App.tsx,components/shell/AppShell.tsx,components/portal/*,pages/Portal/*,pages/Documents/DocumentList.tsx,pages/Matters/MatterDetail.tsx,pages/Dockets/IPAssetRecord.tsx,lib/{portal,ipc-types,tauri}.ts,stores/sync.ts,test-setup.ts}, src-tauri/src/{commands/sync.rs,db/queries/sync.rs,lib.rs,services/sync_engine/tests.rs}, specs/module-05-portal.md | Keel: 106 passed, 1 ignored; Deck: 37 passed; pnpm build: PASS |
 | Dec 16 2026 | S15: M5 Step 3a — Keel sync engine. `services/sync_engine/{mod,wire,projection,transport,tests}.rs`, `0010_sync_outbox_triggers.sql` (25 triggers + 3 tables), `queries/{sync,portal_users}.rs`, 16 commands, keychain secret storage, Deck types/wrappers. Projection canary test + engine tests; both guards mutation-checked | src-tauri/src/{services/sync_engine/*,services/{mod,keychain}.rs,db/migrations/0010_sync_outbox_triggers.sql,db/queries/{sync,portal_users,deadlines,documents,mod}.rs,db/SCHEMA.md,commands/{sync,deadlines}.rs,lib.rs}, Cargo.toml, src/{lib/ipc-types.ts,lib/tauri.ts,stores/sync.ts}, specs/module-05-portal.md | Keel: 106 passed, 1 ignored; pnpm build: PASS |
 
 ---

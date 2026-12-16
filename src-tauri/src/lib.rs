@@ -228,6 +228,7 @@ pub fn run() {
             commands::sync::trigger_sync,
             commands::sync::configure_sync,
             commands::sync::set_sync_enabled,
+            commands::sync::list_sync_issues,
             commands::sync::invite_portal_user,
             commands::sync::list_portal_users,
             commands::sync::revoke_portal_user,

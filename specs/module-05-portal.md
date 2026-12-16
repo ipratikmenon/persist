@@ -576,6 +576,7 @@ endpoints accept no other authentication. A stolen portal JWT cannot reach them.
 | `trigger_sync` | `()` | `SyncStatus` | Manual push+pull; async, never blocks the UI |
 | `configure_sync` | `ConfigureSyncInput` | `SyncStatus` | Partner/Admin. Server URL + mTLS PEMs (added S15 — see §11.1) |
 | `set_sync_enabled` | `enabled: bool` | `SyncStatus` | Master switch — off by default until configured |
+| `list_sync_issues` | `()` | `Vec<SyncIssue>` | Failed outbox entries, labelled (added S16 — §11.2) |
 | `invite_portal_user` | `InvitePortalUserInput` | `PortalUser` | Partner/Associate only |
 | `list_portal_users` | `client_id` | `Vec<PortalUser>` | |
 | `revoke_portal_user` | `id` | `PortalUser` | Sets Revoked; syncs immediately |
@@ -633,6 +634,29 @@ WebSocket connection described in `server/SERVER-RULES.md`. Same pattern as
   (a notification outlives an unshare and would leak the filename).
 
 ---
+
+### 11.2 Desktop UI (S16 — implemented)
+
+- **Client Portal page** (`/portal`, `src/pages/Portal/`). Four tabs:
+  - **Inbox**: accept an upload into one of *that client's* matters, or reject it with a reason.
+  - **Disputes**: Open/Resolved/All, resolve with an internal record.
+  - **Access**: per-client people, invite (warns when the first invite publishes the client), revoke (warns when it is the last person).
+  - **Sync**: status, *Not sent* list, and the Partner/Admin connection form and master switch.
+- **Toggles where the data lives.**
+  - `ShareToggle` on every document row (vault + matter Documents tab).
+  - `ClientVisibleToggle` on every docket timeline row.
+  - "Request from client" on the matter Documents tab.
+  - Roles without the right see a read-only chip.
+- **Sidebar.** A "Client Portal" nav badge counts pending uploads plus open disputes. A sync-health line opens the page. Both refresh every minute and on window focus (`stores/sync.ts::refresh`).
+- **Refusals are never silent.**
+  - `list_sync_issues` returns failed outbox rows labelled with the filename, deadline or name. This is local display only.
+  - A shared document the engine refused shows **⚠ Not sent**, not "Shared".
+  - The Sync tab offers Unshare with the convert-to-PDF advice.
+  - Error text is translated from engine form (`friendlySyncError`).
+- **Copy is held to what the system does.**
+  - Inviting sends no email.
+  - A dispute resolution is not pushed to the portal.
+  - The rejection reason is acked to the server, but the server schema has no column for it yet. That is a Step 3b item if the portal is to show it.
 
 ## 12. Sync Server Routes (`server/`, Axum)
 

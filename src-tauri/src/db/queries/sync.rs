@@ -344,6 +344,52 @@ pub async fn fail_outbox(pool: &SqlitePool, ids: &[String], error: &str) -> anyh
     Ok(())
 }
 
+/// A queued change that has failed at least once, labelled for the attorney.
+/// Local display only — never sent anywhere.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SyncIssueRow {
+    pub entity_type: String,
+    pub entity_id: String,
+    /// Filename / deadline / matter title / client or person name, if the row still exists.
+    pub label: Option<String>,
+    /// Matter the item belongs to (documents, deadlines, matters), for navigation.
+    pub matter_id: Option<String>,
+    pub last_error: String,
+    pub attempts: i64,
+    pub updated_at: String,
+}
+
+/// Failed outbox entries, one per entity (latest error, most attempts), worst first.
+pub async fn outbox_issues(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<SyncIssueRow>> {
+    Ok(sqlx::query_as::<_, SyncIssueRow>(
+        "SELECT o.entity_type, o.entity_id,
+                CASE o.entity_type
+                    WHEN 'Document'   THEN (SELECT filename        FROM documents    WHERE id = o.entity_id)
+                    WHEN 'Deadline'   THEN (SELECT docketing_event FROM deadlines    WHERE id = o.entity_id)
+                    WHEN 'Matter'     THEN (SELECT title           FROM matters      WHERE id = o.entity_id)
+                    WHEN 'Client'     THEN (SELECT name            FROM clients      WHERE id = o.entity_id)
+                    WHEN 'PortalUser' THEN (SELECT full_name       FROM portal_users WHERE id = o.entity_id)
+                    WHEN 'IpAsset'    THEN (SELECT title           FROM ip_assets    WHERE id = o.entity_id)
+                END AS label,
+                CASE o.entity_type
+                    WHEN 'Document' THEN (SELECT matter_id FROM documents WHERE id = o.entity_id)
+                    WHEN 'Deadline' THEN (SELECT matter_id FROM deadlines WHERE id = o.entity_id)
+                    WHEN 'IpAsset'  THEN (SELECT matter_id FROM ip_assets WHERE id = o.entity_id)
+                    WHEN 'Matter'   THEN o.entity_id
+                END AS matter_id,
+                o.last_error, o.attempts, o.updated_at
+         FROM sync_outbox o
+         WHERE o.last_error IS NOT NULL
+           AND o.rowid = (SELECT o2.rowid FROM sync_outbox o2
+                          WHERE o2.entity_type = o.entity_type AND o2.entity_id = o.entity_id
+                            AND o2.last_error IS NOT NULL
+                          ORDER BY o2.updated_at DESC, o2.rowid DESC LIMIT 1)
+         ORDER BY o.attempts DESC, o.updated_at DESC
+         LIMIT ?",
+    )
+    .bind(limit).fetch_all(pool).await?)
+}
+
 // ---------------------------------------------------------------------------
 // sync_state
 // ---------------------------------------------------------------------------

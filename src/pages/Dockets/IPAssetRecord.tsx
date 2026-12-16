@@ -13,6 +13,7 @@ import { keel } from '@/lib/tauri';
 import { UrgencyBadge, DueDate } from '@/components/dockets/UrgencyBadge';
 import { IpAssetStatusBadge, IpAssetTypePill, ClassChips } from '@/components/dockets/IpAssetStatusBadge';
 import { IpAssetDrawer } from '@/components/dockets/IpAssetDrawer';
+import { ClientVisibleToggle } from '@/components/portal/ClientVisibleToggle';
 import { MatterStatusBadge, MatterTypePill } from '@/components/matters/MatterStatusBadge';
 import { colors, fonts, fontSizes, radius, shadows, spacing } from '@/design-system/tokens';
 import { transition, panelVariants } from '@/design-system/motion';
@@ -249,9 +250,10 @@ function AddDeadlineDrawer({
 interface TimelineRowProps {
   deadline: Deadline;
   onComplete: (id: string) => void;
+  onUpdate: (deadline: Deadline) => void;
 }
 
-function TimelineRow({ deadline: d, onComplete }: TimelineRowProps) {
+function TimelineRow({ deadline: d, onComplete, onUpdate }: TimelineRowProps) {
   const shouldReduce = useReducedMotion();
   const [completing, setCompleting] = useState(false);
 
@@ -318,6 +320,7 @@ function TimelineRow({ deadline: d, onComplete }: TimelineRowProps) {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: spacing[3], flexShrink: 0 }}>
+            <ClientVisibleToggle deadline={d} onChange={onUpdate} />
             {!isDone && <UrgencyBadge urgency={d.urgency as any} />}
             {isDone
               ? <span style={{ fontSize: fontSizes.label, color: colors.statusClear, fontFamily: fonts.ui }}>✓ {d.status}</span>
@@ -402,6 +405,10 @@ export default function IPAssetRecord() {
   };
 
   useEffect(() => { load(); }, [matterId]);
+
+  const handleUpdate = (updated: Deadline) => {
+    setDeadlines(prev => prev.map(d => d.id === updated.id ? updated : d));
+  };
 
   const handleComplete = (id: string) => {
     setDeadlines(prev => prev.map(d => d.id === id ? { ...d, status: 'Complete', urgency: 'Normal' } : d));
@@ -611,7 +618,7 @@ export default function IPAssetRecord() {
         ) : (
           <>
             {pending.map(d => (
-              <TimelineRow key={d.id} deadline={d} onComplete={handleComplete} />
+              <TimelineRow key={d.id} deadline={d} onComplete={handleComplete} onUpdate={handleUpdate} />
             ))}
             {done.length > 0 && (
               <>
@@ -619,7 +626,7 @@ export default function IPAssetRecord() {
                   Completed
                 </div>
                 {done.map(d => (
-                  <TimelineRow key={d.id} deadline={d} onComplete={handleComplete} />
+                  <TimelineRow key={d.id} deadline={d} onComplete={handleComplete} onUpdate={handleUpdate} />
                 ))}
               </>
             )}

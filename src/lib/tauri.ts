@@ -31,6 +31,7 @@ import type {
   Session,
   StatutoryTemplate,
   SyncStatus,
+  SyncIssue,
   ClientUpload,
   ConfigureSyncInput,
   InvitePortalUserInput,
@@ -183,6 +184,8 @@ export const keel = {
     configure: (input: ConfigureSyncInput) => invoke<SyncStatus>('configure_sync', { input }),
     /** Partner/Admin. Requires configure() first. */
     setEnabled: (enabled: boolean) => invoke<SyncStatus>('set_sync_enabled', { enabled }),
+    /** Changes that failed to send, worst first. */
+    listIssues: () => invoke<SyncIssue[]>('list_sync_issues'),
   },
 
   // ---- Client portal ----------------------------------------------------

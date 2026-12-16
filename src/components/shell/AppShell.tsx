@@ -5,6 +5,8 @@ import type { ReactNode } from 'react';
 import { transition } from '@/design-system/motion';
 import { colors, fonts, fontSizes } from '@/design-system/tokens';
 import { useAuthStore } from '@/stores/auth';
+import { useSyncStore } from '@/stores/sync';
+import { SyncIndicator } from '@/components/portal/SyncIndicator';
 
 const NAV_ITEMS = [
   { path: '/matters',          label: 'Matters'   },
@@ -12,6 +14,7 @@ const NAV_ITEMS = [
   { path: '/dockets/pipeline', label: 'Pipeline'  },
   { path: '/documents',        label: 'Documents' },
   { path: '/billing',          label: 'Billing' },
+  { path: '/portal',           label: 'Client Portal' },
 ] as const;
 
 // Initials from full name — "Sree Lakshmi Menon" → "SLM"
@@ -32,6 +35,7 @@ export function AppShell({ children }: AppShellProps) {
   const location    = useLocation();
   const shouldReduce = useReducedMotion();
   const { session } = useAuthStore();
+  const portalInbox = useSyncStore(s => s.pendingUploads + s.openDisputes);
 
   const handleLogout = () => {
     const fn = (window as Window & { __persistLogout?: () => void }).__persistLogout;
@@ -85,7 +89,11 @@ export function AppShell({ children }: AppShellProps) {
         {/* Navigation */}
         <nav style={{ flex: 1, padding: '10px 0', overflowY: 'auto' }}>
           {NAV_ITEMS.map((item) => {
-            const isActive = location.pathname.startsWith(item.path);
+            // '/dockets' must not light up on '/dockets/pipeline'.
+            const isActive = location.pathname === item.path ||
+              (location.pathname.startsWith(`${item.path}/`) &&
+               !NAV_ITEMS.some(o => o.path !== item.path && o.path.startsWith(item.path) && location.pathname.startsWith(o.path)));
+            const badge = item.path === '/portal' ? portalInbox : 0;
             return (
               <motion.button
                 key={item.path}
@@ -104,13 +112,34 @@ export function AppShell({ children }: AppShellProps) {
                   fontSize: fontSizes.body,
                   fontFamily: fonts.ui,
                   fontWeight: isActive ? 500 : 400,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                 }}
               >
                 {item.label}
+                {badge > 0 && (
+                  <span
+                    aria-label={`${badge} waiting`}
+                    style={{
+                      fontSize: 10,
+                      fontFamily: fonts.mono,
+                      background: colors.accentSecondary,
+                      color: colors.bgPrimary,
+                      borderRadius: 20,
+                      padding: '1px 6px',
+                    }}
+                  >
+                    {badge}
+                  </span>
+                )}
               </motion.button>
             );
           })}
         </nav>
+
+        {/* ── Client portal sync health ─────────────────────── */}
+        {session && <SyncIndicator />}
 
         {/* ── Logged-in user + logout ──────────────────────── */}
         <div style={{
